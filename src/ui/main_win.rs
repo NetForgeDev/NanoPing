@@ -9,18 +9,18 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC,
     GetTextExtentPoint32W, InvalidateRect, ReleaseDC, RoundRect, ScreenToClient, SelectObject,
     SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HFONT, OUT_DEFAULT_PRECIS,
+    DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HPEN, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic, KillTimer,
-    LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetTimer,
+    LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetTimer,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
     IDC_HAND, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MSG, SWP_NOACTIVATE,
@@ -54,6 +54,9 @@ const TOOLTIP_DELAY_MS: u32 = 450;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const SPI_SETWORKAREA: usize = 0x002F;
 const SETTLE_TIMER_ID: usize = 3;
+const MAX_LABEL_CHARS: usize = 14;
+const WM_SYSCOMMAND: u32 = 0x0112;
+const SC_DRAGMOVE: usize = 0xF012;
 
 const WINDOW_STYLE: u32 = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;
 
@@ -76,6 +79,8 @@ struct ButtonRect {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HoverItem {
     Top(TopBtn),
+    RowKind(usize),
+    RowLabel(usize),
     RowMethod(usize),
 }
 
@@ -101,6 +106,8 @@ struct Layout {
     gap: i32,
     buttons: Vec<ButtonRect>,
     row_method_rects: Vec<RECT>,
+    row_label_rects: Vec<RECT>,
+    row_kind_rects: Vec<RECT>,
 }
 
 struct MainState {
@@ -124,6 +131,20 @@ struct MainState {
     tracking_mouse: bool,
     anim_timer_active: bool,
     tooltip: DarkTooltip,
+    last_title: String,
+    back_dc: HDC,
+    back_bmp: HBITMAP,
+    back_w: i32,
+    back_h: i32,
+    br_main: HBRUSH,
+    br_box: HBRUSH,
+    br_btn: HBRUSH,
+    br_btn_hover: HBRUSH,
+    br_frame: HBRUSH,
+    pen_btn: HPEN,
+    pen_box: HPEN,
+    pen_upd: HPEN,
+    pen_ovr: HPEN,
 }
 
 impl MainState {
@@ -214,12 +235,12 @@ impl MainState {
         let max_ip_chars = cfg
             .targets
             .iter()
-            .map(|t| t.display_label().len())
+            .map(|t| t.display_label().chars().count())
             .max()
             .unwrap_or(8)
-            .max(8);
+            .clamp(8, MAX_LABEL_CHARS);
         let sample_ip = "8".repeat(max_ip_chars);
-        let ip_w = Self::measure_char_width(hwnd, font_mono, &sample_ip) + scale_px(2, s);
+        let ip_w = Self::measure_char_width(hwnd, font_hist, &sample_ip) + scale_px(2, s);
         let method_w = Self::measure_char_width(hwnd, font_ui, "U") + scale_px(8, s);
         let loss_w = Self::measure_char_width(hwnd, font_mono, "L:100%") + scale_px(6, s);
         let avg_w = Self::measure_char_width(hwnd, font_mono, "A:999ms") + scale_px(6, s);
@@ -291,11 +312,28 @@ impl MainState {
         }
         buttons.reverse();
 
-        let method_x = pad_x + kind_part + ip_w + scale_px(3, s);
+        let label_x = pad_x + kind_part;
+        let method_x = label_x + ip_w + scale_px(3, s);
         let m_pad_y = scale_px(2, s);
         let mut row_method_rects = Vec::with_capacity(cfg.targets.len());
+        let mut row_label_rects = Vec::with_capacity(cfg.targets.len());
+        let mut row_kind_rects = Vec::with_capacity(if show_kind { cfg.targets.len() } else { 0 });
         for idx in 0..cfg.targets.len() {
             let y_top = top_h + (idx as i32) * row_h;
+            if show_kind {
+                row_kind_rects.push(RECT {
+                    left: pad_x,
+                    top: y_top + m_pad_y,
+                    right: pad_x + kind_w,
+                    bottom: y_top + row_h - m_pad_y,
+                });
+            }
+            row_label_rects.push(RECT {
+                left: label_x,
+                top: y_top,
+                right: label_x + ip_w,
+                bottom: y_top + row_h,
+            });
             row_method_rects.push(RECT {
                 left: method_x,
                 top: y_top + m_pad_y,
@@ -321,6 +359,8 @@ impl MainState {
             gap,
             buttons,
             row_method_rects,
+            row_label_rects,
+            row_kind_rects,
         }
     }
 
@@ -536,14 +576,19 @@ impl MainState {
         InvalidateRect(self.hwnd, ptr::null(), 0);
     }
 
-    unsafe fn update_title(&self, title: &str) {
+    unsafe fn update_title(&mut self, title: &str) {
+        if self.last_title == title {
+            return;
+        }
+        self.last_title.clear();
+        self.last_title.push_str(title);
         let wide = to_wide(title);
         SetWindowTextW(self.hwnd, wide.as_ptr());
     }
 
     unsafe fn ensure_anim_timer(&mut self) {
         if !self.anim_timer_active {
-            SetTimer(self.hwnd, ANIM_TIMER_ID, 16, None);
+            SetTimer(self.hwnd, ANIM_TIMER_ID, 33, None);
             self.anim_timer_active = true;
         }
     }
@@ -585,6 +630,29 @@ impl MainState {
             HoverItem::Top(TopBtn::Reset) => "Reset Statistics".to_string(),
             HoverItem::Top(TopBtn::Minimize) => "Minimize".to_string(),
             HoverItem::Top(TopBtn::Close) => "Close".to_string(),
+            HoverItem::RowKind(idx) => {
+                if let Some(t) = self.config.targets.get(idx) {
+                    match t.kind {
+                        TargetKind::Socks5 => "SOCKS5 Proxy (Click to switch to HTTP)".to_string(),
+                        TargetKind::Http => "HTTP Proxy (Click to switch to SOCKS5)".to_string(),
+                        TargetKind::Direct => String::new(),
+                    }
+                } else {
+                    String::new()
+                }
+            }
+            HoverItem::RowLabel(idx) => {
+                if let Some(t) = self.config.targets.get(idx) {
+                    let kind_str = match t.kind {
+                        TargetKind::Direct => "Direct",
+                        TargetKind::Socks5 => "SOCKS5 Proxy",
+                        TargetKind::Http => "HTTP Proxy",
+                    };
+                    format!("{kind_str} \u{00B7} {}", t.masked_address())
+                } else {
+                    String::new()
+                }
+            }
             HoverItem::RowMethod(idx) => {
                 if let Some(t) = self.config.targets.get(idx) {
                     let kind_str = match t.kind {
@@ -618,9 +686,28 @@ impl MainState {
                 return Some(HoverItem::Top(b.kind));
             }
         }
+        for (idx, r) in self.layout.row_kind_rects.iter().enumerate() {
+            if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                if let Some(t) = self.config.targets.get(idx) {
+                    if t.kind != TargetKind::Direct {
+                        return Some(HoverItem::RowKind(idx));
+                    }
+                }
+            }
+        }
         for (idx, r) in self.layout.row_method_rects.iter().enumerate() {
             if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
                 return Some(HoverItem::RowMethod(idx));
+            }
+        }
+        for (idx, r) in self.layout.row_label_rects.iter().enumerate() {
+            if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                if let Some(t) = self.config.targets.get(idx) {
+                    let lbl = t.display_label();
+                    if lbl != t.masked_address() || lbl.chars().count() > MAX_LABEL_CHARS {
+                        return Some(HoverItem::RowLabel(idx));
+                    }
+                }
             }
         }
         None
@@ -635,6 +722,8 @@ impl MainState {
                 .find(|b| b.kind == kind)
                 .map(|b| b.rect),
             HoverItem::RowMethod(idx) => self.layout.row_method_rects.get(idx).copied(),
+            HoverItem::RowLabel(idx) => self.layout.row_label_rects.get(idx).copied(),
+            HoverItem::RowKind(idx) => self.layout.row_kind_rects.get(idx).copied(),
         }
     }
 
@@ -692,13 +781,21 @@ impl MainState {
         let w = (cr.right - cr.left).max(1);
         let h = (cr.bottom - cr.top).max(1);
 
-        let mem_dc = CreateCompatibleDC(hdc);
-        let bmp = CreateCompatibleBitmap(hdc, w, h);
-        let old_bmp = SelectObject(mem_dc, bmp as _);
+        if self.back_dc.is_null() {
+            self.back_dc = CreateCompatibleDC(hdc);
+        }
+        if self.back_bmp.is_null() || self.back_w != w || self.back_h != h {
+            if !self.back_bmp.is_null() {
+                DeleteObject(self.back_bmp as _);
+            }
+            self.back_bmp = CreateCompatibleBitmap(hdc, w, h);
+            self.back_w = w;
+            self.back_h = h;
+        }
+        let mem_dc = self.back_dc;
+        let old_bmp = SelectObject(mem_dc, self.back_bmp as _);
 
-        let bg_brush = CreateSolidBrush(BG_MAIN);
-        FillRect(mem_dc, &cr, bg_brush);
-        DeleteObject(bg_brush as _);
+        FillRect(mem_dc, &cr, self.br_main);
 
         SetBkMode(mem_dc, TRANSPARENT as i32);
 
@@ -725,28 +822,24 @@ impl MainState {
 
         // 2. Header buttons
         let corner = scale_px(4, self.scale);
-        let pen_btn_border = CreatePen(PS_SOLID as i32, 1, rgb(0x22, 0x22, 0x22));
-        let pen_upd_border = CreatePen(PS_SOLID as i32, 1, rgb(0x00, 0x88, 0xaa));
         for btn in &l.buttons {
             let hovered = self.hovered == Some(HoverItem::Top(btn.kind));
-            let fill_col = if btn.kind == TopBtn::Update {
-                if hovered {
+            let temp_fill = if btn.kind == TopBtn::Update {
+                Some(CreateSolidBrush(if hovered {
                     rgb(0x18, 0x3a, 0x4e)
                 } else {
                     rgb(0x0e, 0x24, 0x32)
-                }
+                }))
             } else if btn.kind == TopBtn::Close && hovered {
-                rgb(0xc4, 0x2b, 0x1c)
-            } else if hovered {
-                BG_BTN_HOVER
+                Some(CreateSolidBrush(rgb(0xc4, 0x2b, 0x1c)))
             } else {
-                BG_BTN
+                None
             };
-            let fill = CreateSolidBrush(fill_col);
+            let fill = temp_fill.unwrap_or(if hovered { self.br_btn_hover } else { self.br_btn });
             let border_pen = if btn.kind == TopBtn::Update {
-                pen_upd_border
+                self.pen_upd
             } else {
-                pen_btn_border
+                self.pen_btn
             };
             let old_b = SelectObject(mem_dc, fill as _);
             let old_p = SelectObject(mem_dc, border_pen as _);
@@ -761,7 +854,9 @@ impl MainState {
             );
             SelectObject(mem_dc, old_b);
             SelectObject(mem_dc, old_p);
-            DeleteObject(fill as _);
+            if let Some(tf) = temp_fill {
+                DeleteObject(tf as _);
+            }
 
             let (label, fg) = match btn.kind {
                 TopBtn::Update => (
@@ -830,12 +925,9 @@ impl MainState {
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
-        DeleteObject(pen_btn_border as _);
-        DeleteObject(pen_upd_border as _);
-
         // 3. Target rows
-        let box_brush = CreateSolidBrush(BG_BOX);
-        let box_pen = CreatePen(PS_SOLID as i32, 1, rgb(0x1b, 0x1b, 0x1b));
+        let box_brush = self.br_box;
+        let box_pen = self.pen_box;
         let box_pad_y = scale_px(2, self.scale);
 
         for (row_idx, row) in self.stats.rows.iter().enumerate() {
@@ -844,19 +936,39 @@ impl MainState {
             let mut x = l.pad_x;
 
             if l.show_kind {
+                let k_hovered = self.hovered == Some(HoverItem::RowKind(row_idx));
+                let mut r_kind = l
+                    .row_kind_rects
+                    .get(row_idx)
+                    .copied()
+                    .unwrap_or(RECT {
+                        left: x,
+                        top: y_top + box_pad_y,
+                        right: x + l.kind_w,
+                        bottom: y_bot - box_pad_y,
+                    });
+                if k_hovered {
+                    let ob = SelectObject(mem_dc, self.br_btn_hover as _);
+                    let op = SelectObject(mem_dc, self.pen_btn as _);
+                    RoundRect(
+                        mem_dc,
+                        r_kind.left,
+                        r_kind.top,
+                        r_kind.right,
+                        r_kind.bottom,
+                        corner,
+                        corner,
+                    );
+                    SelectObject(mem_dc, ob);
+                    SelectObject(mem_dc, op);
+                }
                 SelectObject(mem_dc, self.font_ui as _);
                 let kind_col = if row.target.kind == TargetKind::Direct {
-                    rgb(0x55, 0x55, 0x55)
+                    if k_hovered { rgb(0xdd, 0xdd, 0xdd) } else { rgb(0x55, 0x55, 0x55) }
                 } else {
                     row.target.kind.color()
                 };
                 SetTextColor(mem_dc, kind_col);
-                let mut r_kind = RECT {
-                    left: x,
-                    top: y_top,
-                    right: x + l.kind_w,
-                    bottom: y_bot,
-                };
                 let w_kind = to_wide(row.target.kind.as_badge());
                 DrawTextW(
                     mem_dc,
@@ -868,7 +980,7 @@ impl MainState {
                 x += l.kind_w + scale_px(3, self.scale);
             }
 
-            SelectObject(mem_dc, self.font_mono as _);
+            SelectObject(mem_dc, self.font_hist as _);
             SetTextColor(mem_dc, rgb(0xff, 0xff, 0xff));
             let mut r_ip = RECT {
                 left: x,
@@ -882,7 +994,7 @@ impl MainState {
                 w_ip.as_ptr(),
                 -1,
                 &mut r_ip,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             x += l.ip_w + scale_px(3, self.scale);
 
@@ -906,12 +1018,8 @@ impl MainState {
                     bottom: y_bot - box_pad_y,
                 });
             if m_hovered || m_overridden {
-                let m_fill = CreateSolidBrush(if m_hovered { BG_BTN_HOVER } else { BG_BOX });
-                let m_pen = CreatePen(
-                    PS_SOLID as i32,
-                    1,
-                    if m_overridden { rgb(0x30, 0x30, 0x30) } else { rgb(0x22, 0x22, 0x22) },
-                );
+                let m_fill = if m_hovered { self.br_btn_hover } else { self.br_box };
+                let m_pen = if m_overridden { self.pen_ovr } else { self.pen_btn };
                 let ob = SelectObject(mem_dc, m_fill as _);
                 let op = SelectObject(mem_dc, m_pen as _);
                 RoundRect(
@@ -925,8 +1033,6 @@ impl MainState {
                 );
                 SelectObject(mem_dc, ob);
                 SelectObject(mem_dc, op);
-                DeleteObject(m_fill as _);
-                DeleteObject(m_pen as _);
             }
             SelectObject(mem_dc, self.font_ui as _);
             SetTextColor(mem_dc, method_color(eff_m));
@@ -1075,17 +1181,10 @@ impl MainState {
             }
         }
 
-        DeleteObject(box_brush as _);
-        DeleteObject(box_pen as _);
-
-        let frame_brush = CreateSolidBrush(rgb(0x24, 0x24, 0x24));
-        FrameRect(mem_dc, &cr, frame_brush);
-        DeleteObject(frame_brush as _);
+        FrameRect(mem_dc, &cr, self.br_frame);
 
         BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
         SelectObject(mem_dc, old_bmp);
-        DeleteObject(bmp as _);
-        DeleteDC(mem_dc);
 
         EndPaint(self.hwnd, &ps);
     }
@@ -1095,6 +1194,21 @@ impl Drop for MainState {
     fn drop(&mut self) {
         self.engine.stop();
         unsafe {
+            if !self.back_bmp.is_null() {
+                DeleteObject(self.back_bmp as _);
+            }
+            if !self.back_dc.is_null() {
+                DeleteDC(self.back_dc);
+            }
+            DeleteObject(self.br_main as _);
+            DeleteObject(self.br_box as _);
+            DeleteObject(self.br_btn as _);
+            DeleteObject(self.br_btn_hover as _);
+            DeleteObject(self.br_frame as _);
+            DeleteObject(self.pen_btn as _);
+            DeleteObject(self.pen_box as _);
+            DeleteObject(self.pen_upd as _);
+            DeleteObject(self.pen_ovr as _);
             DeleteObject(self.font_ui as _);
             DeleteObject(self.font_mono as _);
             DeleteObject(self.font_hist as _);
@@ -1256,7 +1370,12 @@ unsafe extern "system" fn main_wnd_proc(
         
         }
         WM_SETCURSOR => {
-            if (lparam & 0xFFFF) == 1 && (*state_ptr).hovered.is_some() {
+            if (lparam & 0xFFFF) == 1
+                && matches!(
+                    (*state_ptr).hovered,
+                    Some(HoverItem::Top(_) | HoverItem::RowKind(_) | HoverItem::RowMethod(_))
+                )
+            {
                 SetCursor(LoadCursorW(ptr::null_mut(), IDC_HAND));
                 return 1;
             }
@@ -1264,6 +1383,12 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_LBUTTONDOWN => {
             (*state_ptr).cancel_tooltip();
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if matches!((*state_ptr).hit_test(x, y), Some(HoverItem::RowLabel(_))) {
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_SYSCOMMAND, SC_DRAGMOVE, 0);
+            }
             0
         }
         WM_LBUTTONUP => {
@@ -1308,6 +1433,37 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                 }
                 Some(HoverItem::Top(btn)) => (*state_ptr).handle_quick_button(btn),
+                Some(HoverItem::RowKind(idx)) => {
+                    let state = &mut *state_ptr;
+                    if let Some(t) = state.config.targets.get_mut(idx) {
+                        match t.kind {
+                            TargetKind::Socks5 => {
+                                t.kind = TargetKind::Http;
+                                t.method = Some(PingMethod::Tcp);
+                            }
+                            TargetKind::Http => {
+                                t.kind = TargetKind::Socks5;
+                                t.method = None;
+                            }
+                            TargetKind::Direct => return 0,
+                        }
+                        let new_kind = t.kind;
+                        let new_method = t.method;
+                        let updated_entry = t.clone();
+                        state.engine.set_target_kind(idx, new_kind);
+                        state.engine.set_target_method(idx, new_method);
+                        state.engine.bump_target_cycle(idx);
+                        if let Some(row) = state.stats.rows.get_mut(idx) {
+                            row.target = updated_entry;
+                            row.reset();
+                        }
+                        state.config.save();
+                        state.refresh_layout();
+                        let title = state.stats.build_window_title();
+                        state.update_title(&title);
+                        InvalidateRect(hwnd, ptr::null(), 0);
+                    }
+                }
                 Some(HoverItem::RowMethod(idx)) => {
                     let state = &mut *state_ptr;
                     let global = state.config.ping_method;
@@ -1332,7 +1488,7 @@ unsafe extern "system" fn main_wnd_proc(
                         }
                     }
                 }
-                None => {}
+                Some(HoverItem::RowLabel(_)) | None => {}
             }
             0
         }
@@ -1461,7 +1617,8 @@ pub fn run() {
         };
         RegisterClassExW(&wc);
 
-        let ex_style = WS_EX_LAYERED | if config.always_on_top { WS_EX_TOPMOST } else { 0 };
+        let ex_style = (if config.opacity < 100 { WS_EX_LAYERED } else { 0 })
+            | (if config.always_on_top { WS_EX_TOPMOST } else { 0 });
         let title = to_wide(APP_NAME);
         let hwnd = CreateWindowExW(
             ex_style,
@@ -1520,6 +1677,20 @@ pub fn run() {
             tracking_mouse: false,
             anim_timer_active: false,
             tooltip: DarkTooltip::new(hwnd, scale),
+            last_title: String::from(APP_NAME),
+            back_dc: ptr::null_mut(),
+            back_bmp: ptr::null_mut(),
+            back_w: 0,
+            back_h: 0,
+            br_main: CreateSolidBrush(BG_MAIN),
+            br_box: CreateSolidBrush(BG_BOX),
+            br_btn: CreateSolidBrush(BG_BTN),
+            br_btn_hover: CreateSolidBrush(BG_BTN_HOVER),
+            br_frame: CreateSolidBrush(rgb(0x24, 0x24, 0x24)),
+            pen_btn: CreatePen(PS_SOLID as i32, 1, rgb(0x22, 0x22, 0x22)),
+            pen_box: CreatePen(PS_SOLID as i32, 1, rgb(0x1b, 0x1b, 0x1b)),
+            pen_upd: CreatePen(PS_SOLID as i32, 1, rgb(0x00, 0x88, 0xaa)),
+            pen_ovr: CreatePen(PS_SOLID as i32, 1, rgb(0x30, 0x30, 0x30)),
         });
 
         state.apply_size_and_position(true);

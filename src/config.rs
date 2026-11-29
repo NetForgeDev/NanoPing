@@ -269,17 +269,40 @@ impl TargetEntry {
             (trimmed, None)
         };
 
-        let lower = addr_part.to_ascii_lowercase();
-        let (kind, address) = if lower.starts_with("socks5://") {
-            (TargetKind::Socks5, addr_part[9..].trim())
-        } else if lower.starts_with("s5://") {
-            (TargetKind::Socks5, addr_part[5..].trim())
-        } else if lower.starts_with("http://") {
-            (TargetKind::Http, addr_part[7..].trim())
-        } else if lower.starts_with("ht://") {
-            (TargetKind::Http, addr_part[5..].trim())
-        } else {
-            (TargetKind::Direct, addr_part.trim())
+        fn strip_scheme(s: &str) -> (TargetKind, &str) {
+            let l = s.to_ascii_lowercase();
+            if l.starts_with("socks5://") {
+                (TargetKind::Socks5, s[9..].trim())
+            } else if l.starts_with("s5://") {
+                (TargetKind::Socks5, s[5..].trim())
+            } else if l.starts_with("http://") {
+                (TargetKind::Http, s[7..].trim())
+            } else if l.starts_with("ht://") {
+                (TargetKind::Http, s[5..].trim())
+            } else {
+                (TargetKind::Direct, s.trim())
+            }
+        }
+
+        let (kind, address) = {
+            let (k, rest) = strip_scheme(addr_part);
+            if k != TargetKind::Direct {
+                (k, rest.to_string())
+            } else if let Some((left, right)) = addr_part.split_once('=') {
+                let alias = left.trim();
+                if !alias.is_empty() && !alias.contains([':', '@', '/']) {
+                    let (rk, rrest) = strip_scheme(right.trim());
+                    if rk != TargetKind::Direct && !rrest.is_empty() {
+                        (rk, format!("{alias}={rrest}"))
+                    } else {
+                        (TargetKind::Direct, addr_part.trim().to_string())
+                    }
+                } else {
+                    (TargetKind::Direct, addr_part.trim().to_string())
+                }
+            } else {
+                (TargetKind::Direct, addr_part.trim().to_string())
+            }
         };
 
         if address.is_empty() {
@@ -295,7 +318,7 @@ impl TargetEntry {
         }
 
         Some(Self {
-            address: address.to_string(),
+            address,
             kind,
             method,
         })
@@ -314,27 +337,69 @@ impl TargetEntry {
         format!("{prefix}{}{suffix}", self.address)
     }
 
-    /// Returns display text for the main HUD, hiding optional `user:pass@` proxy credentials.
-    pub fn display_label(&self) -> &str {
+    /// Splits optional `Alias=Address` prefix while ignoring `=` inside proxy passwords.
+    pub fn split_alias_and_addr(&self) -> (Option<&str>, &str) {
+        if let Some((left, right)) = self.address.split_once('=') {
+            let alias = left.trim();
+            let rest = right.trim();
+            if !alias.is_empty() && !rest.is_empty() && !alias.contains([':', '@', '/']) {
+                return (Some(alias), rest);
+            }
+        }
+        (None, self.address.trim())
+    }
+
+    /// Returns the actual host/IP to ping for Direct targets (without alias prefix).
+    pub fn direct_host(&self) -> &str {
+        self.split_alias_and_addr().1
+    }
+
+    /// Returns the target address with alias and optional `user:pass@` credentials stripped.
+    pub fn masked_address(&self) -> &str {
+        let raw = self.split_alias_and_addr().1;
         if self.kind != TargetKind::Direct {
-            if let Some((_, host_port)) = self.address.rsplit_once('@') {
+            if let Some((_, host_port)) = raw.rsplit_once('@') {
                 if !host_port.is_empty() {
                     return host_port;
                 }
             }
         }
-        &self.address
+        raw
+    }
+
+    /// Compact display label for the main HUD:
+    /// uses custom alias if provided, shortens local proxies (`127.0.0.1:2080` -> `:2080`),
+    /// and hides proxy credentials.
+    pub fn display_label(&self) -> &str {
+        if let Some(alias) = self.split_alias_and_addr().0 {
+            return alias;
+        }
+        let host = self.masked_address();
+        if self.kind != TargetKind::Direct {
+            let lower = host.to_ascii_lowercase();
+            if lower.starts_with("127.0.0.1:") {
+                return &host[9..];
+            }
+            if lower.starts_with("localhost:") {
+                return &host[9..];
+            }
+            if lower.starts_with("[::1]:") {
+                return &host[5..];
+            }
+        }
+        host
     }
 
     /// Splits optional `user:pass@host:port` proxy address into `(Option<(user, pass)>, host_port)`.
     pub fn split_proxy_auth(&self) -> (Option<(&str, &str)>, &str) {
-        if let Some((creds, host_port)) = self.address.rsplit_once('@') {
+        let raw = self.split_alias_and_addr().1;
+        if let Some((creds, host_port)) = raw.rsplit_once('@') {
             if let Some((user, pass)) = creds.split_once(':') {
                 return (Some((user, pass)), host_port);
             }
             return (Some((creds, "")), host_port);
         }
-        (None, &self.address)
+        (None, raw)
     }
 
     pub fn effective_method(&self, global: PingMethod) -> PingMethod {
@@ -453,7 +518,7 @@ impl Default for Config {
             font_size: 14,
             opacity: 100,
             check_updates: true,
-            proxy_probe_host: "1.1.1.1".to_string(),
+            proxy_probe_host: "google.com".to_string(),
             colors: PingColors::default(),
         }
     }

@@ -3,9 +3,9 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, InvalidateRect,
-    RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY,
+    RedrawWindow, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    DT_VCENTER, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT;
@@ -17,12 +17,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BN_CLICKED, BS_OWNERDRAW,
     GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME,
+    WM_ERASEBKGND, WM_SETFONT, WM_SETREDRAW, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME,
     WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::config::{config_path, is_portable_mode, switch_config_storage, Config, PingColors, PingMethod, TargetEntry, TargetKind, WaveSpeed, WaveStyle};
 use crate::ui::about_win::show_about_dialog;
+use crate::ui::target_edit_win::show_target_editor;
 use crate::ui::main_win::WM_APP_PREVIEW_CONFIG;
 use crate::ui::win_util::{
     apply_exe_icon, enable_dark_title_bar, get_dpi_scale, get_monitor_work_area, method_color,
@@ -72,6 +73,7 @@ const ID_TARGET_EDIT_BASE: u16 = 1000;
 const ID_TARGET_DEL_BASE: u16 = 2000;
 const ID_TARGET_KIND_BASE: u16 = 3000;
 const ID_TARGET_METHOD_BASE: u16 = 4000;
+const ID_TARGET_EDIT_BTN_BASE: u16 = 5000;
 
 struct Draft {
     targets: Vec<TargetEntry>,
@@ -288,6 +290,9 @@ impl SettingsState {
 
     unsafe fn rebuild_ui(&mut self, center_on_parent: bool) {
         self.building_ui = true;
+        if !center_on_parent {
+            SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
+        }
 
         for h in self.child_hwnds.drain(..) {
             DestroyWindow(h);
@@ -299,7 +304,7 @@ impl SettingsState {
         let hinst = GetModuleHandleW(ptr::null());
 
         let pad = px(12);
-        let col_w = px(200);
+        let col_w = px(214);
         let col_gap = px(16);
         let client_w = pad * 2 + col_w * 2 + col_gap;
         let content_w = client_w - pad * 2;
@@ -377,14 +382,15 @@ impl SettingsState {
         );
         y += px(25);
 
-        // 2-column Targets grid: [Address] [IP/S5/HT] [AUTO/ICMP/TCP/UDP] [X]
+        // 2-column Targets grid: [Address] [IP/S5/HT] [AUTO] […] [X]
         let t_gap = px(8);
         let t_col_w = (content_w - t_gap) / 2;
-        let kind_w = px(24);
-        let meth_w = px(38);
+        let kind_w = px(22);
+        let meth_w = px(36);
+        let edit_btn_w = px(20);
         let del_w = px(20);
         let t_btn_gap = px(2);
-        let ent_w = t_col_w - kind_w - meth_w - del_w - t_btn_gap * 3;
+        let ent_w = t_col_w - kind_w - meth_w - edit_btn_w - del_w - t_btn_gap * 4;
         let row_h = px(21);
 
         let targets_snapshot = self.draft.targets.clone();
@@ -433,7 +439,20 @@ impl SettingsState {
                 self.font_bold,
             );
 
-            let dx = mx + meth_w + t_btn_gap;
+            let ex = mx + meth_w + t_btn_gap;
+            add_ctrl(
+                &cls_btn,
+                "\u{2026}",
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                ex,
+                ry,
+                edit_btn_w,
+                row_h,
+                ID_TARGET_EDIT_BTN_BASE + idx as u16,
+                self.font_bold,
+            );
+
+            let dx = ex + edit_btn_w + t_btn_gap;
             add_ctrl(
                 &cls_btn,
                 "X",
@@ -842,7 +861,17 @@ impl SettingsState {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
-        InvalidateRect(self.hwnd, ptr::null(), 1);
+        if !center_on_parent {
+            SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
+            RedrawWindow(
+                self.hwnd,
+                ptr::null(),
+                ptr::null_mut(),
+                RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+        } else {
+            InvalidateRect(self.hwnd, ptr::null(), 1);
+        }
         self.building_ui = false;
     }
 
@@ -1023,7 +1052,7 @@ impl SettingsState {
                     ("IP".to_string(), rgb(0x1f, 0x1f, 0x1f), rgb(0x88, 0x88, 0x88))
                 }
             }
-            x if x >= ID_TARGET_METHOD_BASE => {
+            x if (ID_TARGET_METHOD_BASE..ID_TARGET_EDIT_BTN_BASE).contains(&x) => {
                 let idx = (x - ID_TARGET_METHOD_BASE) as usize;
                 if let Some(t) = self.draft.targets.get(idx) {
                     let fg = match (t.kind, t.method) {
@@ -1036,6 +1065,11 @@ impl SettingsState {
                     ("AUTO".to_string(), rgb(0x1f, 0x1f, 0x1f), rgb(0x88, 0x88, 0x88))
                 }
             }
+            x if x >= ID_TARGET_EDIT_BTN_BASE => (
+                "\u{2026}".to_string(),
+                rgb(0x1f, 0x1f, 0x1f),
+                rgb(0x00, 0xcc, 0xff),
+            ),
             _ => (String::new(), rgb(0x22, 0x22, 0x22), rgb(0xff, 0xff, 0xff)),
         };
 
@@ -1230,7 +1264,7 @@ unsafe extern "system" fn settings_wnd_proc(
             if code == EN_CHANGE_CODE {
                 state.emit_live_preview();
             } else if code == BN_CLICKED
-                || (code == BN_DOUBLECLICKED_CODE && id != ID_OPEN_INI_BTN)
+                || (code == BN_DOUBLECLICKED_CODE && id != ID_OPEN_INI_BTN && id != ID_ABOUT_BTN && id < ID_TARGET_EDIT_BTN_BASE)
             {
                 match id {
                     ID_ABOUT_BTN => {
@@ -1358,12 +1392,25 @@ unsafe extern "system" fn settings_wnd_proc(
                             state.emit_live_preview();
                         }
                     }
-                    x if x >= ID_TARGET_METHOD_BASE => {
+                    x if (ID_TARGET_METHOD_BASE..ID_TARGET_EDIT_BTN_BASE).contains(&x) => {
                         let idx = (x - ID_TARGET_METHOD_BASE) as usize;
                         if let Some(t) = state.draft.targets.get_mut(idx) {
                             if t.kind != TargetKind::Http {
                                 t.cycle_method();
                                 InvalidateRect(lparam as HWND, ptr::null(), 0);
+                                state.emit_live_preview();
+                            }
+                        }
+                    }
+                    x if x >= ID_TARGET_EDIT_BTN_BASE => {
+                        let idx = (x - ID_TARGET_EDIT_BTN_BASE) as usize;
+                        state.sync_edits_to_draft();
+                        if let Some(entry) = state.draft.targets.get(idx).cloned() {
+                            if let Some(updated) = show_target_editor(hwnd, &entry) {
+                                if let Some(slot) = state.draft.targets.get_mut(idx) {
+                                    *slot = updated;
+                                }
+                                state.rebuild_ui(false);
                                 state.emit_live_preview();
                             }
                         }

@@ -6,15 +6,18 @@ use std::os::windows::io::AsRawSocket;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY,
+    Icmp6CreateFile, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+    ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY,
 };
-use windows_sys::Win32::Networking::WinSock::WSAIoctl;
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6, WSAIoctl,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::config::{PingMethod, TargetEntry, TargetKind};
@@ -97,29 +100,44 @@ pub fn format_latency(latency_ms: Option<u32>, timeout_ms: u64) -> PingResult {
     }
 }
 
-fn resolve_ipv4(target: &str, cache: &mut HashMap<String, Ipv4Addr>) -> Option<Ipv4Addr> {
-    if let Ok(ip) = target.parse::<Ipv4Addr>() {
+fn resolve_ip(target: &str, cache: &mut HashMap<String, IpAddr>) -> Option<IpAddr> {
+    let cleaned = target
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(target.trim());
+
+    if let Ok(ip) = cleaned.parse::<IpAddr>() {
         return Some(ip);
     }
-    if let Some(&ip) = cache.get(target) {
+    if let Some(&ip) = cache.get(cleaned) {
         return Some(ip);
     }
-    let resolved = (target, 0u16)
-        .to_socket_addrs()
-        .ok()?
-        .find_map(|addr| match addr.ip() {
-            IpAddr::V4(v4) => Some(v4),
-            IpAddr::V6(_) => None,
-        });
-    if let Some(ip) = resolved {
-        cache.insert(target.to_string(), ip);
+
+    let mut first_v6: Option<IpAddr> = None;
+    let mut resolved: Option<IpAddr> = None;
+    for addr in (cleaned, 0u16).to_socket_addrs().ok()? {
+        match addr.ip() {
+            ip @ IpAddr::V4(_) => {
+                resolved = Some(ip);
+                break;
+            }
+            ip @ IpAddr::V6(_) if first_v6.is_none() => {
+                first_v6 = Some(ip);
+            }
+            _ => {}
+        }
     }
-    resolved
+    let final_ip = resolved.or(first_v6);
+    if let Some(ip) = final_ip {
+        cache.insert(cleaned.to_string(), ip);
+    }
+    final_ip
 }
 
 /// Native Windows ICMP ping via `IcmpSendEcho` (iphlpapi.dll).
 /// Requires NO Administrator privileges.
-fn ping_icmp(ip: Ipv4Addr, timeout_ms: u64) -> Option<u32> {
+fn ping_icmp_v4(ip: Ipv4Addr, timeout_ms: u64) -> Option<u32> {
     unsafe {
         let handle = IcmpCreateFile();
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
@@ -158,8 +176,67 @@ fn ping_icmp(ip: Ipv4Addr, timeout_ms: u64) -> Option<u32> {
     }
 }
 
+/// Native Windows ICMPv6 ping via `Icmp6SendEcho2` (iphlpapi.dll).
+/// Requires NO Administrator privileges.
+fn ping_icmp_v6(ip: Ipv6Addr, timeout_ms: u64) -> Option<u32> {
+    unsafe {
+        let handle = Icmp6CreateFile();
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return None;
+        }
+
+        let mut src: SOCKADDR_IN6 = std::mem::zeroed();
+        src.sin6_family = AF_INET6;
+
+        let mut dst: SOCKADDR_IN6 = std::mem::zeroed();
+        dst.sin6_family = AF_INET6;
+        dst.sin6_addr = IN6_ADDR {
+            u: IN6_ADDR_0 { Byte: ip.octets() },
+        };
+
+        let payload = [0x61u8; 32];
+        let mut reply_buf = [0u64; 32];
+
+        let count = Icmp6SendEcho2(
+            handle,
+            ptr::null_mut(),
+            None,
+            ptr::null(),
+            &mut src as *mut SOCKADDR_IN6 as _,
+            &mut dst as *mut SOCKADDR_IN6 as _,
+            payload.as_ptr() as *const c_void,
+            payload.len() as u16,
+            ptr::null(),
+            reply_buf.as_mut_ptr() as *mut c_void,
+            (reply_buf.len() * std::mem::size_of::<u64>()) as u32,
+            timeout_ms as u32,
+        );
+
+        let result = if count > 0 {
+            let reply = &*(reply_buf.as_ptr() as *const ICMPV6_ECHO_REPLY_LH);
+            if reply.Status == IP_SUCCESS {
+                Some(reply.RoundTripTime)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        IcmpCloseHandle(handle);
+        result
+    }
+}
+
+fn ping_icmp(ip: IpAddr, timeout_ms: u64) -> Option<u32> {
+    match ip {
+        IpAddr::V4(v4) => ping_icmp_v4(v4, timeout_ms),
+        IpAddr::V6(v6) => ping_icmp_v6(v6, timeout_ms),
+    }
+}
+
 /// TCP handshake latency probe on port 443.
-fn ping_tcp(ip: Ipv4Addr, timeout_ms: u64) -> Option<u32> {
+fn ping_tcp(ip: IpAddr, timeout_ms: u64) -> Option<u32> {
     let addr = SocketAddr::from((ip, 443));
     let timeout = Duration::from_millis(timeout_ms);
     let start = Instant::now();
@@ -195,8 +272,9 @@ fn build_quic_probe(seed: u64) -> Vec<u8> {
 /// 2. QUIC Version Negotiation probe (port 443)
 /// 3. STUN Binding Request (port 3478)
 /// 4. Traceroute high-port probe (port 33434 -> triggers ICMP Port Unreachable / WSAECONNRESET)
-fn ping_udp(ip: Ipv4Addr, timeout_ms: u64, seq: u64) -> Option<u32> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+fn ping_udp(ip: IpAddr, timeout_ms: u64, seq: u64) -> Option<u32> {
+    let bind_addr = if ip.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let socket = UdpSocket::bind(bind_addr).ok()?;
     let timeout = Duration::from_millis(timeout_ms);
     let _ = socket.set_read_timeout(Some(timeout));
 
@@ -256,7 +334,7 @@ fn ping_udp(ip: Ipv4Addr, timeout_ms: u64, seq: u64) -> Option<u32> {
 
         match socket.recv_from(&mut buf) {
             Ok((_, from)) => {
-                if from.ip() == IpAddr::V4(ip) {
+                if from.ip() == ip {
                     return Some(start.elapsed().as_millis() as u32);
                 }
             }
@@ -347,6 +425,13 @@ fn parse_proxy_addr(host_port: &str, default_port: u16) -> Option<SocketAddr> {
     }
     if let Ok(sa) = trimmed.parse::<SocketAddr>() {
         return Some(sa);
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(v6) = unbracketed.parse::<Ipv6Addr>() {
+        return Some(SocketAddr::new(IpAddr::V6(v6), default_port));
     }
     if trimmed.contains(':') && !trimmed.starts_with('[') {
         if let Ok(mut it) = trimmed.to_socket_addrs() {
@@ -477,6 +562,9 @@ fn ping_socks5_tcp(entry: &TargetEntry, probe_host: &str, timeout_ms: u64, seq: 
     if let Ok(v4) = probe_host.parse::<Ipv4Addr>() {
         req.push(0x01);
         req.extend_from_slice(&v4.octets());
+    } else if let Ok(v6) = probe_host.parse::<Ipv6Addr>() {
+        req.push(0x04);
+        req.extend_from_slice(&v6.octets());
     } else {
         let hb = probe_host.as_bytes();
         if hb.is_empty() || hb.len() > 255 {
@@ -584,7 +672,12 @@ fn ping_http_tcp(entry: &TargetEntry, probe_host: &str, timeout_ms: u64, seq: u6
     let _ = stream.set_write_timeout(remaining_timeout(deadline));
     let _ = stream.set_read_timeout(remaining_timeout(deadline));
 
-    let mut req = format!("CONNECT {probe_host}:443 HTTP/1.1\r\nHost: {probe_host}:443\r\n");
+    let connect_host = if probe_host.parse::<Ipv6Addr>().is_ok() {
+        format!("[{probe_host}]")
+    } else {
+        probe_host.to_string()
+    };
+    let mut req = format!("CONNECT {connect_host}:443 HTTP/1.1\r\nHost: {connect_host}:443\r\n");
     if let Some((user, pass)) = auth {
         let token = base64_encode(format!("{user}:{pass}").as_bytes());
         req.push_str(&format!("Proxy-Authorization: Basic {token}\r\n"));
@@ -630,12 +723,30 @@ fn decode_override(v: u8) -> Option<PingMethod> {
     }
 }
 
+fn encode_kind(k: TargetKind) -> u8 {
+    match k {
+        TargetKind::Direct => 0,
+        TargetKind::Socks5 => 1,
+        TargetKind::Http => 2,
+    }
+}
+
+fn decode_kind(v: u8) -> TargetKind {
+    match v {
+        1 => TargetKind::Socks5,
+        2 => TargetKind::Http,
+        _ => TargetKind::Direct,
+    }
+}
+
 pub struct PingEngine {
     running: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     method: Arc<AtomicU8>,
     target_cycles: Vec<Arc<AtomicU64>>,
     target_overrides: Vec<Arc<AtomicU8>>,
+    target_kinds: Vec<Arc<AtomicU8>>,
+    wake: Arc<(Mutex<()>, Condvar)>,
 }
 
 impl PingEngine {
@@ -646,11 +757,20 @@ impl PingEngine {
             method: Arc::new(AtomicU8::new(initial_method as u8)),
             target_cycles: Vec::new(),
             target_overrides: Vec::new(),
+            target_kinds: Vec::new(),
+            wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
+    }
+
+    fn notify_workers(&self) {
+        let (lock, cvar) = &*self.wake;
+        let _g = lock.lock();
+        cvar.notify_all();
     }
 
     pub fn set_method(&self, method: PingMethod) {
         self.method.store(method as u8, Ordering::Relaxed);
+        self.notify_workers();
     }
 
     pub fn set_target_method(&self, idx: usize, method: Option<PingMethod>) {
@@ -659,9 +779,16 @@ impl PingEngine {
         }
     }
 
+    pub fn set_target_kind(&self, idx: usize, kind: TargetKind) {
+        if let Some(k) = self.target_kinds.get(idx) {
+            k.store(encode_kind(kind), Ordering::Relaxed);
+        }
+    }
+
     pub fn bump_target_cycle(&self, idx: usize) {
         if let Some(c) = self.target_cycles.get(idx) {
             c.fetch_add(1, Ordering::SeqCst);
+            self.notify_workers();
         }
     }
 
@@ -669,6 +796,7 @@ impl PingEngine {
         for c in &self.target_cycles {
             c.fetch_add(1, Ordering::SeqCst);
         }
+        self.notify_workers();
     }
 
     pub fn target_cycle(&self, idx: usize) -> u64 {
@@ -681,6 +809,7 @@ impl PingEngine {
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.notify_workers();
     }
 
     pub fn start_workers(
@@ -698,12 +827,16 @@ impl PingEngine {
 
         self.target_cycles.clear();
         self.target_overrides.clear();
+        self.target_kinds.clear();
+        self.notify_workers();
 
         for (idx, target) in targets.iter().enumerate() {
             let my_cycle = Arc::new(AtomicU64::new(0));
             let my_override = Arc::new(AtomicU8::new(encode_override(target.method)));
+            let my_kind = Arc::new(AtomicU8::new(encode_kind(target.kind)));
             self.target_cycles.push(Arc::clone(&my_cycle));
             self.target_overrides.push(Arc::clone(&my_override));
+            self.target_kinds.push(Arc::clone(&my_kind));
 
             let mut target = target.clone();
             let probe_host = probe_host_shared.clone();
@@ -711,34 +844,39 @@ impl PingEngine {
             let running = Arc::clone(&self.running);
             let generation = Arc::clone(&self.generation);
             let method = Arc::clone(&self.method);
+            let wake = Arc::clone(&self.wake);
 
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(120));
-                let mut dns_cache: HashMap<String, Ipv4Addr> = HashMap::new();
+                let mut dns_cache: HashMap<String, IpAddr> = HashMap::new();
                 let mut seq: u64 = (idx as u64).wrapping_mul(1000) + 1;
 
                 while running.load(Ordering::Relaxed) && generation.load(Ordering::Relaxed) == gen {
                     let loop_start = Instant::now();
                     let cycle = my_cycle.load(Ordering::SeqCst);
                     target.method = decode_override(my_override.load(Ordering::Relaxed));
+                    target.kind = decode_kind(my_kind.load(Ordering::Relaxed));
                     let global_method = PingMethod::from_u8(method.load(Ordering::Relaxed));
                     let active_method = target.effective_method(global_method);
 
                     let latency = match target.kind {
-                        TargetKind::Direct => match resolve_ipv4(&target.address, &mut dns_cache) {
-                            Some(ip) => {
-                                let res = match active_method {
-                                    PingMethod::Icmp => ping_icmp(ip, timeout_ms),
-                                    PingMethod::Tcp => ping_tcp(ip, timeout_ms),
-                                    PingMethod::Udp => ping_udp(ip, timeout_ms, seq),
-                                };
-                                if res.is_none() {
-                                    dns_cache.remove(&target.address);
+                        TargetKind::Direct => {
+                            let host = target.direct_host();
+                            match resolve_ip(host, &mut dns_cache) {
+                                Some(ip) => {
+                                    let res = match active_method {
+                                        PingMethod::Icmp => ping_icmp(ip, timeout_ms),
+                                        PingMethod::Tcp => ping_tcp(ip, timeout_ms),
+                                        PingMethod::Udp => ping_udp(ip, timeout_ms, seq),
+                                    };
+                                    if res.is_none() {
+                                        dns_cache.remove(host);
+                                    }
+                                    res
                                 }
-                                res
+                                None => None,
                             }
-                            None => None,
-                        },
+                        }
                         TargetKind::Socks5 => match active_method {
                             PingMethod::Udp => ping_socks5_udp(&target, timeout_ms, seq),
                             _ => ping_socks5_tcp(&target, &probe_host, timeout_ms, seq),
@@ -769,15 +907,22 @@ impl PingEngine {
 
                     let elapsed_ms = loop_start.elapsed().as_millis() as u64;
                     if refresh_interval_ms > elapsed_ms {
-                        let mut remaining = refresh_interval_ms - elapsed_ms;
-                        while remaining > 0
-                            && running.load(Ordering::Relaxed)
-                            && generation.load(Ordering::Relaxed) == gen
-                            && my_cycle.load(Ordering::SeqCst) == cycle
-                        {
-                            let step = remaining.min(100);
-                            thread::sleep(Duration::from_millis(step));
-                            remaining -= step;
+                        let wake_at = Instant::now() + Duration::from_millis(refresh_interval_ms - elapsed_ms);
+                        let (lock, cvar) = &*wake;
+                        if let Ok(mut guard) = lock.lock() {
+                            while running.load(Ordering::Relaxed)
+                                && generation.load(Ordering::Relaxed) == gen
+                                && my_cycle.load(Ordering::SeqCst) == cycle
+                            {
+                                let now = Instant::now();
+                                if now >= wake_at {
+                                    break;
+                                }
+                                let Ok((g, _)) = cvar.wait_timeout(guard, wake_at - now) else {
+                                    break;
+                                };
+                                guard = g;
+                            }
                         }
                     }
                 }

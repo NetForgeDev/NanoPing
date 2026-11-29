@@ -13,8 +13,10 @@ use windows_sys::Win32::UI::Shell::{
     ExtractIconW, SetCurrentProcessExplicitAppUserModelID, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SendMessageW, SetProcessDPIAware, SetLayeredWindowAttributes, ICON_BIG, ICON_SMALL, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNORMAL, WM_SETICON, LWA_ALPHA
+    GetSystemMetrics, GetWindowLongPtrW, SendMessageW, SetLayeredWindowAttributes,
+    SetProcessDPIAware, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, ICON_BIG, ICON_SMALL,
+    LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_SHOWNORMAL, WM_SETICON, WS_EX_LAYERED,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW,
@@ -308,8 +310,27 @@ pub fn pick_color_dialog(owner: HWND, initial: u32) -> Option<u32> {
 
 pub fn apply_window_opacity(hwnd: HWND, opacity_pct: u8) {
     let pct = opacity_pct.clamp(25, 100);
-    let alpha = ((pct as u32 * 255 + 50) / 100).clamp(64, 255) as u8;
     unsafe {
-        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if pct >= 100 {
+            if (ex & WS_EX_LAYERED) != 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED) as isize);
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        } else {
+            if (ex & WS_EX_LAYERED) == 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_LAYERED) as isize);
+            }
+            let alpha = ((pct as u32 * 255 + 50) / 100).clamp(64, 255) as u8;
+            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+        }
     }
 }
