@@ -58,8 +58,6 @@ impl TargetStats {
             self.avg_window.push_back(ms);
         }
 
-        let old_texts: Vec<String> = self.history.iter().map(|c| c.text.clone()).collect();
-
         if self.history.len() == self.history_max {
             self.history.pop_back();
         }
@@ -70,9 +68,8 @@ impl TargetStats {
         });
 
         if wave_style.is_enabled() {
-            for (idx, cell) in self.history.iter_mut().enumerate() {
-                let changed = old_texts.get(idx).map(|s| s.as_str()) != Some(cell.text.as_str());
-                if idx == 0 || changed || wave_style == WaveStyle::Slide {
+            for cell in &mut self.history {
+                if cell.tier != PingTier::Empty {
                     cell.anim_start = Some(now);
                 }
             }
