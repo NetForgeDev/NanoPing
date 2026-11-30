@@ -556,7 +556,7 @@ impl SettingsState {
 
         add_ctrl(
             &cls_static,
-            "Show \"ms\":",
+            "Show Units:",
             SS_LEFT | SS_CENTERIMAGE,
             left_x,
             ly,

@@ -245,7 +245,7 @@ impl MainState {
         let loss_w = Self::measure_char_width(hwnd, font_mono, "L:100%") + scale_px(6, s);
         let avg_w = Self::measure_char_width(hwnd, font_mono, "A:999ms") + scale_px(6, s);
         let hist_sample = if cfg.show_ms { "999ms" } else { "999" };
-        let hist_cell_w = Self::measure_char_width(hwnd, font_hist, hist_sample) + scale_px(4, s);
+        let hist_cell_w = Self::measure_char_width(hwnd, font_hist, hist_sample) + scale_px(2, s);
         let sep_w = scale_px(5, s);
 
         let hist_total_w = if cfg.history_count == 0 {
@@ -1178,12 +1178,13 @@ impl MainState {
                 let raw_val = row.history[i].text.as_str();
                 let disp_val = if self.config.show_ms {
                     raw_val
+                } else if let Some(s) = raw_val.strip_suffix("ms") {
+                    s
+                } else if !raw_val.starts_with('>') {
+                    raw_val.strip_suffix('s').unwrap_or(raw_val)
                 } else {
-                    raw_val.strip_suffix("ms").unwrap_or(raw_val)
+                    raw_val
                 };
-                if !self.config.show_ms && disp_val.len() >= 4 {
-                    SelectObject(mem_dc, self.font_sep as _);
-                }
                 let w_val = to_wide(disp_val);
                 DrawTextW(
                     mem_dc,

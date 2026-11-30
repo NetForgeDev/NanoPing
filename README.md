@@ -38,7 +38,7 @@ Engineered for minimal resource footprint (**~1.8 MB RAM**, **< 1 MB standalone 
   - **SOCKS5 UDP (`UDP ASSOCIATE`):** Real RFC 5389 STUN pass-through test (immune to local DNS port 53 hijacking — ideal for verifying Discord Voice & gaming UDP).
 - **Per-Target Protocol Overrides:** Click any row's `I`/`T`/`U` badge to lock a custom protocol without resetting other targets; right-click to revert to `AUTO` (or right-click the global method button to reset all).
 - **Smart Compact Display & Target Editor:** Auto-shortens local proxies (`127.0.0.1:2080` → `:2080`), supports custom aliases (`Throne=127.0.0.1:2080`), caps column width with full-address hover tooltips, and provides a dedicated dark **Edit Target** dialog.
-- **Per-Target Custom Intervals & Compact Unit Toggle:** Configure an optional custom refresh interval (`ms`) per target inside **Edit Target**, and toggle `Show "ms"` on/off for an even sleeker history strip.
+- **Per-Target Custom Intervals & Compact Unit Toggle:** Configure an optional custom refresh interval (`ms`) per target inside **Edit Target**, and toggle `Show Units` on/off for an even sleeker history strip.
 - **Keep in Screen (Multi-Monitor Edge Snap):** Prevents dragging past outer monitor edges with a subtle `5px` magnetic snap while crossing seamlessly across shared multi-monitor borders.
 - **Real-Time Statistics:** Sliding-window packet loss (`L:0%`), rolling average (`A:42ms`), and live taskbar title updates.
 - **Customizable Dark HUD:**
@@ -82,7 +82,7 @@ Get-FileHash NanoPing.exe -Algorithm SHA256
 | `wave_speed` | `normal`, `slow`, `fast`, or `very fast` | `normal` |
 | `font_size` | Unified proportional UI font size (`9`–`28`) | `14` |
 | `opacity` | Main window opacity percentage (`25`–`100`) | `100` |
-| `show_ms` | Display `ms` suffix on ping history samples | `True` |
+| `show_ms` | Display `ms` / `s` units on ping history samples | `True` |
 | `check_updates` | Silently check for GitHub updates on startup | `True` |
 | `proxy_probe_host` | External destination used to measure real TCP latency through proxies | `google.com` |
 | `color_low` | Hex color for latency `< 100ms` | `#00cc55` |
