@@ -240,6 +240,7 @@ pub struct TargetEntry {
     pub kind: TargetKind,
     /// `None` = AUTO (inherits global ping method); `Some(m)` = per-target override.
     pub method: Option<PingMethod>,
+    pub interval_ms: Option<u64>,
 }
 
 impl TargetEntry {
@@ -248,6 +249,7 @@ impl TargetEntry {
             address: addr.to_string(),
             kind: TargetKind::Direct,
             method: None,
+            interval_ms: None,
         }
     }
 
@@ -257,17 +259,48 @@ impl TargetEntry {
             return None;
         }
 
-        let (addr_part, mut method) = if let Some((left, right)) = trimmed.rsplit_once('|') {
-            match right.trim().to_ascii_lowercase().as_str() {
-                "icmp" => (left.trim(), Some(PingMethod::Icmp)),
-                "tcp" => (left.trim(), Some(PingMethod::Tcp)),
-                "udp" => (left.trim(), Some(PingMethod::Udp)),
-                "auto" => (left.trim(), None),
-                _ => (trimmed, None),
+        let mut addr_part = trimmed;
+        let mut method: Option<PingMethod> = None;
+        let mut interval_ms: Option<u64> = None;
+
+        for _ in 0..2 {
+            let Some((left, right)) = addr_part.rsplit_once('|') else {
+                break;
+            };
+            let tok = right.trim().to_ascii_lowercase();
+            if interval_ms.is_none() {
+                if let Ok(ms) = tok.parse::<u64>() {
+                    interval_ms = Some(ms.max(50));
+                    addr_part = left.trim();
+                    continue;
+                }
             }
-        } else {
-            (trimmed, None)
-        };
+            if method.is_none() {
+                match tok.as_str() {
+                    "icmp" => {
+                        method = Some(PingMethod::Icmp);
+                        addr_part = left.trim();
+                        continue;
+                    }
+                    "tcp" => {
+                        method = Some(PingMethod::Tcp);
+                        addr_part = left.trim();
+                        continue;
+                    }
+                    "udp" => {
+                        method = Some(PingMethod::Udp);
+                        addr_part = left.trim();
+                        continue;
+                    }
+                    "auto" => {
+                        addr_part = left.trim();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            break;
+        }
 
         fn strip_scheme(s: &str) -> (TargetKind, &str) {
             let l = s.to_ascii_lowercase();
@@ -321,6 +354,7 @@ impl TargetEntry {
             address,
             kind,
             method,
+            interval_ms,
         })
     }
 
@@ -330,11 +364,15 @@ impl TargetEntry {
             TargetKind::Socks5 => "s5://",
             TargetKind::Http => "http://",
         };
-        let suffix = match (self.kind, self.method) {
+        let method_part = match (self.kind, self.method) {
             (TargetKind::Http, _) | (_, None) => String::new(),
             (_, Some(m)) => format!("|{}", m.as_str()),
         };
-        format!("{prefix}{}{suffix}", self.address)
+        let interval_part = match self.interval_ms {
+            Some(ms) => format!("|{ms}"),
+            None => String::new(),
+        };
+        format!("{prefix}{}{method_part}{interval_part}", self.address)
     }
 
     /// Splits optional `Alias=Address` prefix while ignoring `=` inside proxy passwords.
@@ -482,6 +520,8 @@ pub struct Config {
     pub timeout_ms: u64,
     pub ping_method: PingMethod,
     pub save_position: bool,
+    pub keep_in_screen: bool,
+    pub show_ms: bool,
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub autostart: bool,
@@ -510,6 +550,8 @@ impl Default for Config {
             timeout_ms: 2000,
             ping_method: PingMethod::Icmp,
             save_position: true,
+            keep_in_screen: true,
+            show_ms: true,
             window_x: None,
             window_y: None,
             autostart: false,
@@ -653,6 +695,8 @@ impl Config {
             "timeout_ms",
             "ping_method",
             "save_position",
+            "keep_in_screen",
+            "show_ms",
             "window_x",
             "window_y",
             "autostart",
@@ -743,6 +787,14 @@ impl Config {
                 .get("save_position")
                 .map(|v| parse_bool(v, defaults.save_position))
                 .unwrap_or(defaults.save_position),
+            keep_in_screen: map
+                .get("keep_in_screen")
+                .map(|v| parse_bool(v, defaults.keep_in_screen))
+                .unwrap_or(defaults.keep_in_screen),
+            show_ms: map
+                .get("show_ms")
+                .map(|v| parse_bool(v, defaults.show_ms))
+                .unwrap_or(defaults.show_ms),
             window_x: parse_pos("window_x"),
             window_y: parse_pos("window_y"),
             autostart: map
@@ -816,6 +868,8 @@ refresh_interval_ms = {refresh_interval_ms}\n\
 timeout_ms = {timeout_ms}\n\
 ping_method = {ping_method}\n\
 save_position = {save_position}\n\
+keep_in_screen = {keep_in_screen}\n\
+show_ms = {show_ms}\n\
 window_x = {wx}\n\
 window_y = {wy}\n\
 autostart = {autostart}\n\
@@ -844,6 +898,8 @@ color_timeout = {color_timeout}\n",
             timeout_ms = self.timeout_ms,
             ping_method = self.ping_method.as_str(),
             save_position = fmt_bool(self.save_position),
+            keep_in_screen = fmt_bool(self.keep_in_screen),
+            show_ms = fmt_bool(self.show_ms),
             autostart = fmt_bool(self.autostart),
             wave_style = self.wave_style.as_str(),
             wave_speed = self.wave_speed.as_str(),

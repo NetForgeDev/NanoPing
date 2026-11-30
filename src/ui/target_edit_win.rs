@@ -27,6 +27,7 @@ use crate::ui::win_util::{
     scale_px, to_wide, BG_BOX,
 };
 
+const ES_CENTER: u32 = 0x0001;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const SS_LEFT: u32 = 0x0000;
 const SS_CENTERIMAGE: u32 = 0x0200;
@@ -51,6 +52,7 @@ struct TargetEditState {
     brush_edit: HBRUSH,
     brush_edit_disabled: HBRUSH,
     edit_alias: HWND,
+    edit_interval: HWND,
     edit_host: HWND,
     edit_user: HWND,
     edit_pass: HWND,
@@ -173,6 +175,21 @@ impl TargetEditState {
             return;
         }
 
+        let raw_interval = read_edit(self.edit_interval).trim().to_string();
+        let interval_ms = if raw_interval.is_empty() {
+            None
+        } else {
+            match raw_interval.parse::<u64>() {
+                Ok(ms) => Some(ms.max(50)),
+                Err(_) => {
+                    let msg = to_wide("Interval must be a valid number (ms) or left empty.");
+                    let cap = to_wide("Error");
+                    MessageBoxW(self.hwnd, msg.as_ptr(), cap.as_ptr(), MB_OK | MB_ICONERROR);
+                    return;
+                }
+            }
+        };
+
         let alias: String = read_edit(self.edit_alias)
             .trim()
             .chars()
@@ -207,6 +224,7 @@ impl TargetEditState {
             address,
             kind: self.kind,
             method,
+            interval_ms,
         });
         self.close();
     }
@@ -287,6 +305,7 @@ unsafe extern "system" fn target_edit_wnd_proc(
                                 address: String::new(),
                                 kind: state.kind,
                                 method: state.method,
+                                interval_ms: None,
                             };
                             tmp.cycle_method();
                             state.method = tmp.method;
@@ -319,6 +338,10 @@ pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEnt
     };
     let init_user = auth_opt.map(|(u, _)| u).unwrap_or("");
     let init_pass = auth_opt.map(|(_, p)| p).unwrap_or("");
+    let init_interval = entry
+        .interval_ms
+        .map(|v| v.to_string())
+        .unwrap_or_default();
 
     unsafe {
         let hinst = GetModuleHandleW(ptr::null());
@@ -420,9 +443,14 @@ pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEnt
         let lbl_h = px(17);
         let fld_h = px(23);
 
-        mk(&cls_static, "Label / Alias (optional):", SS_LEFT | SS_CENTERIMAGE, pad, y, content_w, lbl_h, 0, font_bold);
+        let top_gap = px(10);
+        let int_w = px(106);
+        let alias_w = content_w - int_w - top_gap;
+        mk(&cls_static, "Label / Alias (optional):", SS_LEFT | SS_CENTERIMAGE, pad, y, alias_w, lbl_h, 0, font_bold);
+        mk(&cls_static, "Interval ms (opt):", SS_LEFT | SS_CENTERIMAGE, pad + alias_w + top_gap, y, int_w, lbl_h, 0, font_bold);
         y += lbl_h + px(2);
-        let edit_alias = mk(&cls_edit, init_alias, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, pad, y, content_w, fld_h, 0, font_regular);
+        let edit_alias = mk(&cls_edit, init_alias, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, pad, y, alias_w, fld_h, 0, font_regular);
+        let edit_interval = mk(&cls_edit, &init_interval, WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL, pad + alias_w + top_gap, y, int_w, fld_h, 0, font_regular);
         y += fld_h + px(8);
 
         mk(&cls_static, "Host / IP (or host:port for proxy):", SS_LEFT | SS_CENTERIMAGE, pad, y, content_w, lbl_h, 0, font_bold);
@@ -495,6 +523,7 @@ pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEnt
             brush_edit,
             brush_edit_disabled,
             edit_alias,
+            edit_interval,
             edit_host,
             edit_user,
             edit_pass,

@@ -2,10 +2,10 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ReleaseDC,
+    GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, ReleaseDC,
     LOGPIXELSX, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY,
 };
@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::Shell::{
     ExtractIconW, SetCurrentProcessExplicitAppUserModelID, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, GetWindowLongPtrW, SendMessageW, SetLayeredWindowAttributes,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, SendMessageW, SetLayeredWindowAttributes,
     SetProcessDPIAware, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, ICON_BIG, ICON_SMALL,
     LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_SHOWNORMAL, WM_SETICON, WS_EX_LAYERED,
@@ -332,5 +332,82 @@ pub fn apply_window_opacity(hwnd: HWND, opacity_pct: u8) {
             let alpha = ((pct as u32 * 255 + 50) / 100).clamp(64, 255) as u8;
             SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
         }
+    }
+}
+
+/// Constrains a dragged window inside outer monitor work-area edges with a subtle
+/// `snap_px` magnetic edge snap while allowing smooth crossing across shared multi-monitor seams.
+pub fn constrain_moving_rect(rect: &mut RECT, snap_px: i32) {
+    unsafe {
+        let mut cursor = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cursor) == 0 {
+            return;
+        }
+        let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_null() {
+            return;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return;
+        }
+
+        let work = mi.rcWork;
+        let mon = mi.rcMonitor;
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        let mut x = rect.left;
+        let mut y = rect.top;
+
+        let has_left = !MonitorFromPoint(
+            POINT { x: mon.left - 1, y: cursor.y },
+            MONITOR_DEFAULTTONULL,
+        )
+        .is_null();
+        let has_right = !MonitorFromPoint(
+            POINT { x: mon.right + 1, y: cursor.y },
+            MONITOR_DEFAULTTONULL,
+        )
+        .is_null();
+        let has_top = !MonitorFromPoint(
+            POINT { x: cursor.x, y: mon.top - 1 },
+            MONITOR_DEFAULTTONULL,
+        )
+        .is_null();
+        let has_bottom = !MonitorFromPoint(
+            POINT { x: cursor.x, y: mon.bottom + 1 },
+            MONITOR_DEFAULTTONULL,
+        )
+        .is_null();
+
+        let max_x = (work.right - w).max(work.left);
+        if !has_left && x < work.left {
+            x = work.left;
+        } else if (x - work.left).abs() <= snap_px {
+            x = work.left;
+        }
+        if !has_right && x > max_x {
+            x = max_x;
+        } else if (x - max_x).abs() <= snap_px {
+            x = max_x;
+        }
+
+        let max_y = (work.bottom - h).max(work.top);
+        if !has_top && y < work.top {
+            y = work.top;
+        } else if (y - work.top).abs() <= snap_px {
+            y = work.top;
+        }
+        if !has_bottom && y > max_y {
+            y = max_y;
+        } else if (y - max_y).abs() <= snap_px {
+            y = max_y;
+        }
+
+        rect.left = x;
+        rect.top = y;
+        rect.right = x + w;
+        rect.bottom = y + h;
     }
 }

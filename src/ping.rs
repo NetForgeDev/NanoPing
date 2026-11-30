@@ -235,15 +235,43 @@ fn ping_icmp(ip: IpAddr, timeout_ms: u64) -> Option<u32> {
     }
 }
 
-/// TCP handshake latency probe on port 443.
-fn ping_tcp(ip: IpAddr, timeout_ms: u64) -> Option<u32> {
+fn is_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+/// TCP latency probe on port 443.
+/// Auto-detects synthetic local TUN/proxy SYN-ACK (<= 3ms on a public IP)
+/// and falls back to a real TLS ClientHello/ServerHello RTT check.
+fn ping_tcp(ip: IpAddr, host: &str, timeout_ms: u64, seq: u64) -> Option<u32> {
     let addr = SocketAddr::from((ip, 443));
     let timeout = Duration::from_millis(timeout_ms);
+    let deadline = Instant::now() + timeout;
     let start = Instant::now();
     match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => Some(start.elapsed().as_millis() as u32),
+        Ok(mut stream) => {
+            let connect_ms = start.elapsed().as_millis() as u32;
+            if connect_ms <= 3 && !is_local_ip(ip) {
+                let _ = stream.set_nodelay(true);
+                return tls_probe_rtt(&mut stream, host, seq, deadline);
+            }
+            Some(connect_ms)
+        }
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
-            // Host actively responded with TCP RST
             Some(start.elapsed().as_millis() as u32)
         }
         Err(_) => None,
@@ -335,7 +363,12 @@ fn ping_udp(ip: IpAddr, timeout_ms: u64, seq: u64) -> Option<u32> {
         match socket.recv_from(&mut buf) {
             Ok((_, from)) => {
                 if from.ip() == ip {
-                    return Some(start.elapsed().as_millis() as u32);
+                    let ms = start.elapsed().as_millis() as u32;
+                    // Ignore local TUN DNS hijack/cache responses on port 53 (<= 3ms on public IP)
+                    if from.port() == 53 && ms <= 3 && !is_local_ip(ip) {
+                        continue;
+                    }
+                    return Some(ms);
                 }
             }
             Err(e) if e.raw_os_error() == Some(WSAECONNRESET) => {
@@ -866,7 +899,7 @@ impl PingEngine {
                                 Some(ip) => {
                                     let res = match active_method {
                                         PingMethod::Icmp => ping_icmp(ip, timeout_ms),
-                                        PingMethod::Tcp => ping_tcp(ip, timeout_ms),
+                                        PingMethod::Tcp => ping_tcp(ip, host, timeout_ms, seq),
                                         PingMethod::Udp => ping_udp(ip, timeout_ms, seq),
                                     };
                                     if res.is_none() {
@@ -905,9 +938,10 @@ impl PingEngine {
                         }
                     }
 
+                    let target_interval = target.interval_ms.unwrap_or(refresh_interval_ms);
                     let elapsed_ms = loop_start.elapsed().as_millis() as u64;
-                    if refresh_interval_ms > elapsed_ms {
-                        let wake_at = Instant::now() + Duration::from_millis(refresh_interval_ms - elapsed_ms);
+                    if target_interval > elapsed_ms {
+                        let wake_at = Instant::now() + Duration::from_millis(target_interval - elapsed_ms);
                         let (lock, cvar) = &*wake;
                         if let Ok(mut guard) = lock.lock() {
                             while running.load(Ordering::Relaxed)

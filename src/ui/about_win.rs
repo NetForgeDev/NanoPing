@@ -521,7 +521,7 @@ pub fn show_about_dialog(parent: HWND) {
 
         let lbl_credit = make_ctrl(
             &cls_static,
-            "NetForgeDev  •  MIT License",
+            "NetForgeDev  •  GPL-3.0 License",
             SS_CENTER | SS_CENTERIMAGE,
             pad,
             y,

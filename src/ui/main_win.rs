@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, GWLP_USERDATA, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
     IDC_HAND, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MSG, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE, SW_SHOW, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVING, WM_NCHITTEST,
     WM_NCLBUTTONDBLCLK, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
@@ -36,7 +36,7 @@ use crate::state::AppStats;
 use crate::ui::settings_win::show_settings_dialog;
 use crate::ui::tooltip::DarkTooltip;
 use crate::ui::win_util::{
-    apply_exe_icon, apply_window_opacity, enable_borderless_frame, get_dpi_scale, lerp_color, method_color,
+    apply_exe_icon, apply_window_opacity, constrain_moving_rect, enable_borderless_frame, get_dpi_scale, lerp_color, method_color,
     resolve_safe_window_position, rgb, scale_px, to_wide, APP_NAME, APP_VERSION, BG_BOX, BG_BTN,
     BG_BTN_HOVER, BG_MAIN,
 };
@@ -244,7 +244,8 @@ impl MainState {
         let method_w = Self::measure_char_width(hwnd, font_ui, "U") + scale_px(8, s);
         let loss_w = Self::measure_char_width(hwnd, font_mono, "L:100%") + scale_px(6, s);
         let avg_w = Self::measure_char_width(hwnd, font_mono, "A:999ms") + scale_px(6, s);
-        let hist_cell_w = Self::measure_char_width(hwnd, font_hist, "999ms") + scale_px(2, s);
+        let hist_sample = if cfg.show_ms { "999ms" } else { "9.9s" };
+        let hist_cell_w = Self::measure_char_width(hwnd, font_hist, hist_sample) + scale_px(2, s);
         let sep_w = scale_px(5, s);
 
         let hist_total_w = if cfg.history_count == 0 {
@@ -505,6 +506,8 @@ impl MainState {
         let topmost_changed = new_cfg.always_on_top != self.config.always_on_top;
         let font_changed = new_cfg.font_size != self.config.font_size;
         let opacity_changed = new_cfg.opacity != self.config.opacity;
+        let keep_just_enabled = new_cfg.keep_in_screen && !self.config.keep_in_screen;
+        let show_ms_changed = new_cfg.show_ms != self.config.show_ms;
 
         if persist {
             new_cfg.save();
@@ -512,11 +515,14 @@ impl MainState {
         }
         self.config = new_cfg;
 
-        if font_changed {
+        if font_changed || show_ms_changed {
             self.recreate_fonts();
         }
         if opacity_changed {
             apply_window_opacity(self.hwnd, self.config.opacity);
+        }
+        if keep_just_enabled {
+            self.ensure_on_connected_monitor();
         }
 
         if topmost_changed {
@@ -539,13 +545,13 @@ impl MainState {
         if needs_rebuild {
             self.start_or_restart_pingers();
         } else if window_sizes_changed {
-            if font_changed {
+            if font_changed || show_ms_changed {
                 self.refresh_layout();
             }
             self.stats = AppStats::from_config(&self.config);
             self.reset_stats();
         } else {
-            if font_changed {
+            if font_changed || show_ms_changed {
                 self.refresh_layout();
             }
             InvalidateRect(self.hwnd, ptr::null(), 0);
@@ -1169,7 +1175,13 @@ impl MainState {
                     DeleteObject(aura_pen as _);
                 }
                 SetTextColor(mem_dc, col);
-                let w_val = to_wide(&row.history[i].text);
+                let raw_val = row.history[i].text.as_str();
+                let disp_val = if self.config.show_ms {
+                    raw_val
+                } else {
+                    raw_val.strip_suffix("ms").unwrap_or(raw_val)
+                };
+                let w_val = to_wide(disp_val);
                 DrawTextW(
                     mem_dc,
                     w_val.as_ptr(),
@@ -1553,6 +1565,15 @@ unsafe extern "system" fn main_wnd_proc(
                 _ => {}
             }
             0
+        }
+        WM_MOVING => {
+            let state = &*state_ptr;
+            if state.config.keep_in_screen && lparam != 0 {
+                let rect = &mut *(lparam as *mut RECT);
+                constrain_moving_rect(rect, scale_px(5, state.scale));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_EXITSIZEMOVE => {
             KillTimer(hwnd, SETTLE_TIMER_ID);

@@ -60,6 +60,8 @@ const ID_OPACITY_DEC_BTN: u16 = 117;
 const ID_OPACITY_INC_BTN: u16 = 118;
 const ID_CHECK_UPD_BTN: u16 = 119;
 const ID_PORTABLE_BTN: u16 = 120;
+const ID_KEEP_IN_SCREEN_BTN: u16 = 121;
+const ID_SHOW_MS_BTN: u16 = 122;
 
 const ID_EDIT_HIST: u16 = 200;
 const ID_EDIT_LOSS: u16 = 201;
@@ -85,6 +87,8 @@ struct Draft {
     timeout: String,
     always_on_top: bool,
     save_position: bool,
+    keep_in_screen: bool,
+    show_ms: bool,
     autostart: bool,
     check_updates: bool,
     portable: bool,
@@ -107,6 +111,8 @@ impl Draft {
             timeout: c.timeout_ms.to_string(),
             always_on_top: c.always_on_top,
             save_position: c.save_position,
+            keep_in_screen: c.keep_in_screen,
+            show_ms: c.show_ms,
             autostart: c.autostart,
             check_updates: c.check_updates,
             portable: is_portable_mode(),
@@ -188,7 +194,7 @@ impl SettingsState {
                     Some(TargetEntry {
                         address: addr.to_string(),
                         kind: t.kind,
-                        method: t.method,
+                        method: t.method, interval_ms: t.interval_ms,
                     })
                 }
             })
@@ -242,6 +248,9 @@ impl SettingsState {
         cfg.wave_speed = self.draft.wave_speed;
         cfg.colors = self.draft.colors;
 
+        cfg.keep_in_screen = self.draft.keep_in_screen;
+
+        cfg.show_ms = self.draft.show_ms;
         SendMessageW(
             self.parent,
             WM_APP_PREVIEW_CONFIG,
@@ -545,11 +554,36 @@ impl SettingsState {
             ly += item_step;
         }
 
+        add_ctrl(
+            &cls_static,
+            "Show \"ms\":",
+            SS_LEFT | SS_CENTERIMAGE,
+            left_x,
+            ly,
+            lbl_w,
+            item_h,
+            0,
+            self.font_regular,
+        );
+        add_ctrl(
+            &cls_btn,
+            if self.draft.show_ms { "ON" } else { "OFF" },
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            left_x + col_w - ctrl_w,
+            ly,
+            ctrl_w,
+            item_h,
+            ID_SHOW_MS_BTN,
+            self.font_bold,
+        );
+        ly += item_step;
+
         // Right column: 5 toggles + Wave Speed
         let mut ry = y;
         let toggles = [
             ("Always on Top:", self.draft.always_on_top, ID_TOP_BTN),
             ("Save Position:", self.draft.save_position, ID_SAVE_POS_BTN),
+            ("Keep in Screen:", self.draft.keep_in_screen, ID_KEEP_IN_SCREEN_BTN),
             ("Autostart:", self.draft.autostart, ID_AUTO_BTN),
             ("Auto Update:", self.draft.check_updates, ID_CHECK_UPD_BTN),
         ];
@@ -987,6 +1021,8 @@ impl SettingsState {
             ),
             ID_TOP_BTN => toggle_style(self.draft.always_on_top),
             ID_SAVE_POS_BTN => toggle_style(self.draft.save_position),
+            ID_KEEP_IN_SCREEN_BTN => toggle_style(self.draft.keep_in_screen),
+            ID_SHOW_MS_BTN => toggle_style(self.draft.show_ms),
             ID_AUTO_BTN => toggle_style(self.draft.autostart),
             ID_CHECK_UPD_BTN => toggle_style(self.draft.check_updates),
             ID_WAVE_BTN => (
@@ -1134,7 +1170,7 @@ impl SettingsState {
                     Some(TargetEntry {
                         address: addr.to_string(),
                         kind: t.kind,
-                        method: t.method,
+                        method: t.method, interval_ms: t.interval_ms,
                     })
                 }
             })
@@ -1192,6 +1228,9 @@ impl SettingsState {
         cfg.opacity = opacity;
         cfg.colors = self.draft.colors;
 
+        cfg.keep_in_screen = self.draft.keep_in_screen;
+
+        cfg.show_ms = self.draft.show_ms;
         if self.draft.portable != is_portable_mode() {
             if let Err(err_msg) = switch_config_storage(&cfg, self.draft.portable) {
                 let msg = to_wide(err_msg);
@@ -1288,6 +1327,16 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                     ID_SAVE_POS_BTN => {
                         state.draft.save_position = !state.draft.save_position;
+                        InvalidateRect(lparam as HWND, ptr::null(), 0);
+                        state.emit_live_preview();
+                    }
+                    ID_KEEP_IN_SCREEN_BTN => {
+                        state.draft.keep_in_screen = !state.draft.keep_in_screen;
+                        InvalidateRect(lparam as HWND, ptr::null(), 0);
+                        state.emit_live_preview();
+                    }
+                    ID_SHOW_MS_BTN => {
+                        state.draft.show_ms = !state.draft.show_ms;
                         InvalidateRect(lparam as HWND, ptr::null(), 0);
                         state.emit_live_preview();
                     }

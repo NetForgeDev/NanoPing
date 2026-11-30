@@ -3,7 +3,7 @@
 [![Build & Release](https://github.com/NetForgeDev/NanoPing/actions/workflows/release.yml/badge.svg)](https://github.com/NetForgeDev/NanoPing/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/NetForgeDev/NanoPing?color=00cc55)](https://github.com/NetForgeDev/NanoPing/releases/latest)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/NetForgeDev/NanoPing/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 An ultra-lightweight, portable, native Windows live ping monitor written in **Rust & Win32 API**.  
 Engineered for minimal resource footprint (**~1.8 MB RAM**, **< 1 MB standalone `.exe`**) with zero external runtime dependencies.
@@ -31,13 +31,15 @@ Engineered for minimal resource footprint (**~1.8 MB RAM**, **< 1 MB standalone 
 - **Portable & AppData Storage:** Automatically uses a local `config.ini` beside `NanoPing.exe` (Portable mode, e.g., `.zip` bundle) or `%APPDATA%\NanoPing\config.ini` (clean standalone `.exe`), switchable anytime inside Settings.
 - **3 Ping Methods:**
   - **ICMP:** Uses native Windows `IcmpSendEcho` / `Icmp6SendEcho2` APIs (full **IPv4 & IPv6**) — **no Administrator privileges required**.
-  - **TCP:** Measures TCP handshake latency on port `443`.
-  - **UDP:** Multi-protocol probe (DNS `53`, RFC 9000 QUIC `443`, STUN `3478`, and Port Unreachable `33434`).
+  - **TCP:** Measures TCP latency on port `443` (auto-detects local TUN synthetic `<= 3ms` handshakes on public IPs and verifies real TLS RTT).
+  - **UDP:** Multi-protocol probe (DNS `53`, RFC 9000 QUIC `443`, STUN `3478`, Port Unreachable `33434`), ignoring local TUN port-53 DNS cache hijacks.
 - **SOCKS5 & HTTP Proxy Monitoring:** Test direct hosts and proxies side-by-side (`S5` / `HT`) with optional `user:pass@host:port` authentication:
   - **SOCKS5 / HTTP TCP:** Real end-to-end TLS handshake RTT (immune to Xray/sing-box optimistic `1ms` replies).
   - **SOCKS5 UDP (`UDP ASSOCIATE`):** Real RFC 5389 STUN pass-through test (immune to local DNS port 53 hijacking — ideal for verifying Discord Voice & gaming UDP).
 - **Per-Target Protocol Overrides:** Click any row's `I`/`T`/`U` badge to lock a custom protocol without resetting other targets; right-click to revert to `AUTO` (or right-click the global method button to reset all).
 - **Smart Compact Display & Target Editor:** Auto-shortens local proxies (`127.0.0.1:2080` → `:2080`), supports custom aliases (`Throne=127.0.0.1:2080`), caps column width with full-address hover tooltips, and provides a dedicated dark **Edit Target** dialog.
+- **Per-Target Custom Intervals & Compact Unit Toggle:** Configure an optional custom refresh interval (`ms`) per target inside **Edit Target**, and toggle `Show "ms"` on/off for an even sleeker history strip.
+- **Keep in Screen (Multi-Monitor Edge Snap):** Prevents dragging past outer monitor edges with a subtle `5px` magnetic snap while crossing seamlessly across shared multi-monitor borders.
 - **Real-Time Statistics:** Sliding-window packet loss (`L:0%`), rolling average (`A:42ms`), and live taskbar title updates.
 - **Customizable Dark HUD:**
   - Borderless pure-black HUD with Windows 11 rounded corners, minimal `−` / `×` header controls, full-window drag, and ClearType rendering.
@@ -74,11 +76,13 @@ Get-FileHash NanoPing.exe -Algorithm SHA256
 | `timeout_ms` | Timeout threshold in milliseconds | `2000` |
 | `always_on_top` | Keep window pinned above other windows | `True` |
 | `save_position` | Save window position immediately when moved | `True` |
+| `keep_in_screen` | Constrain window to outer screen edges with subtle `5px` snap | `True` |
 | `autostart` | Launch automatically with Windows | `False` |
 | `wave_style` | Wave animation style (`off`, `pulse`, `fade`, `slide`) | `pulse` |
 | `wave_speed` | `normal`, `slow`, `fast`, or `very fast` | `normal` |
 | `font_size` | Unified proportional UI font size (`9`–`28`) | `14` |
 | `opacity` | Main window opacity percentage (`25`–`100`) | `100` |
+| `show_ms` | Display `ms` suffix on ping history samples | `True` |
 | `check_updates` | Silently check for GitHub updates on startup | `True` |
 | `proxy_probe_host` | External destination used to measure real TCP latency through proxies | `google.com` |
 | `color_low` | Hex color for latency `< 100ms` | `#00cc55` |
@@ -103,4 +107,4 @@ The compiled executable is generated at `target/release/NanoPing.exe`.
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [GNU General Public License v3.0](LICENSE).

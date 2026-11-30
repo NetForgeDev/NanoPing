@@ -7,6 +7,7 @@ fn main() {
         res.set("FileDescription", "NanoPing");
         res.set("OriginalFilename", "NanoPing.exe");
         res.set("CompanyName", "NetForgeDev");
+        res.set("LegalCopyright", "Copyright (c) 2026 NetForgeDev");
 
         let icon_path = "assets/latency.ico";
         if Path::new(icon_path).exists() {
