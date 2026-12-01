@@ -1140,7 +1140,7 @@ impl MainState {
                 }
 
                 SelectObject(mem_dc, self.font_hist as _);
-                let (col, slide, glow) = row.cell_render_state(
+                let (raw_val, col, slide, glow) = row.cell_render_state(
                     i,
                     self.config.wave_style,
                     self.config.wave_speed,
@@ -1175,7 +1175,6 @@ impl MainState {
                     DeleteObject(aura_pen as _);
                 }
                 SetTextColor(mem_dc, col);
-                let raw_val = row.history[i].text.as_str();
                 let disp_val = if self.config.show_ms {
                     raw_val
                 } else if let Some(s) = raw_val.strip_suffix("ms") {
@@ -1266,19 +1265,22 @@ unsafe extern "system" fn main_wnd_proc(
         WM_APP_PING_READY => {
             let state = &mut *state_ptr;
             let mut any_updated = false;
+            let mut any_anim = false;
             while let Ok(ev) = state.rx.try_recv() {
                 if ev.cycle != state.engine.target_cycle(ev.target_idx) {
                     continue;
                 }
                 if let Some(row) = state.stats.rows.get_mut(ev.target_idx) {
-                    row.push(ev.result, state.config.wave_style);
+                    if row.push(ev.result, state.config.wave_style) {
+                        any_anim = true;
+                    }
                     any_updated = true;
                 }
             }
             if any_updated {
                 let title = state.stats.build_window_title();
                 state.update_title(&title);
-                if state.config.wave_style.is_enabled() {
+                if any_anim {
                     state.ensure_anim_timer();
                 }
                 InvalidateRect(hwnd, ptr::null(), 0);

@@ -14,7 +14,7 @@ const DEFAULT_HEADER: &str = "\
 ; Configuration File for NanoPing
 ; ping_method: icmp (Native Windows API), tcp (Port 443), or udp (DNS/QUIC/STUN/Port Probe)
 ; wave_speed: normal, slow, fast, very fast
-; wave_style: off, pulse, fade, slide
+; wave_style: off, glow, pulse, fade, slide
 ; targets syntax: host[|method] or s5://[user:pass@]host:port[|method] or http://[user:pass@]host:port
 
 ";
@@ -126,6 +126,7 @@ impl WaveSpeed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaveStyle {
     Off,
+    Glow,
     Pulse,
     Fade,
     Slide,
@@ -135,6 +136,7 @@ impl WaveStyle {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Glow => "glow",
             Self::Pulse => "pulse",
             Self::Fade => "fade",
             Self::Slide => "slide",
@@ -144,6 +146,7 @@ impl WaveStyle {
     pub fn as_upper(self) -> &'static str {
         match self {
             Self::Off => "OFF",
+            Self::Glow => "GLOW",
             Self::Pulse => "PULSE",
             Self::Fade => "FADE",
             Self::Slide => "SLIDE",
@@ -153,6 +156,7 @@ impl WaveStyle {
     pub fn from_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "off" | "none" | "false" => Self::Off,
+            "glow" => Self::Glow,
             "fade" => Self::Fade,
             "slide" => Self::Slide,
             _ => Self::Pulse,
@@ -161,7 +165,8 @@ impl WaveStyle {
 
     pub fn next(self) -> Self {
         match self {
-            Self::Off => Self::Pulse,
+            Self::Off => Self::Glow,
+            Self::Glow => Self::Pulse,
             Self::Pulse => Self::Fade,
             Self::Fade => Self::Slide,
             Self::Slide => Self::Off,
@@ -175,6 +180,7 @@ impl WaveStyle {
     pub fn color(self) -> u32 {
         match self {
             Self::Off => rgb(0xaa, 0xaa, 0xaa),
+            Self::Glow => rgb(0xff, 0xe0, 0x66),
             Self::Pulse => rgb(0x00, 0xdd, 0xff),
             Self::Fade => rgb(0x00, 0xff, 0x66),
             Self::Slide => rgb(0xcc, 0x77, 0xff),
@@ -270,7 +276,7 @@ impl TargetEntry {
             let tok = right.trim().to_ascii_lowercase();
             if interval_ms.is_none() {
                 if let Ok(ms) = tok.parse::<u64>() {
-                    interval_ms = Some(ms.max(50));
+                    interval_ms = Some(ms.max(10));
                     addr_part = left.trim();
                     continue;
                 }
@@ -551,7 +557,7 @@ impl Default for Config {
             ping_method: PingMethod::Icmp,
             save_position: true,
             keep_in_screen: true,
-            show_ms: true,
+            show_ms: false,
             window_x: None,
             window_y: None,
             autostart: false,
@@ -772,7 +778,7 @@ impl Config {
             refresh_interval_ms: map
                 .get("refresh_interval_ms")
                 .and_then(|v| v.parse::<u64>().ok())
-                .map(|v| v.max(50))
+                .map(|v| v.max(10))
                 .unwrap_or(defaults.refresh_interval_ms),
             timeout_ms: map
                 .get("timeout_ms")

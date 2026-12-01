@@ -180,7 +180,7 @@ impl TargetEditState {
             None
         } else {
             match raw_interval.parse::<u64>() {
-                Ok(ms) => Some(ms.max(50)),
+                Ok(ms) => Some(ms.max(10)),
                 Err(_) => {
                     let msg = to_wide("Interval must be a valid number (ms) or left empty.");
                     let cap = to_wide("Error");

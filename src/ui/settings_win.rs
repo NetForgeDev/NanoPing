@@ -62,6 +62,8 @@ const ID_CHECK_UPD_BTN: u16 = 119;
 const ID_PORTABLE_BTN: u16 = 120;
 const ID_KEEP_IN_SCREEN_BTN: u16 = 121;
 const ID_SHOW_MS_BTN: u16 = 122;
+const ID_HIST_DEC_BTN: u16 = 123;
+const ID_HIST_INC_BTN: u16 = 124;
 
 const ID_EDIT_HIST: u16 = 200;
 const ID_EDIT_LOSS: u16 = 201;
@@ -221,7 +223,7 @@ impl SettingsState {
             }
         }
         if let Ok(v) = self.draft.refresh.trim().parse::<u64>() {
-            if v >= 50 {
+            if v >= 10 {
                 cfg.refresh_interval_ms = v;
             }
         }
@@ -257,6 +259,25 @@ impl SettingsState {
             0,
             &cfg as *const Config as isize,
         );
+    }
+
+    unsafe fn step_history_count(&mut self, delta: i32) {
+        self.sync_edits_to_draft();
+        let cur = self
+            .draft
+            .hist
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(self.base_config.history_count as i32);
+        let next = (cur + delta).clamp(1, 20) as usize;
+        self.draft.hist = next.to_string();
+
+        self.building_ui = true;
+        let w = to_wide(&self.draft.hist);
+        SetWindowTextW(self.edit_hist, w.as_ptr());
+        self.building_ui = false;
+
+        self.emit_live_preview();
     }
 
     unsafe fn step_font_size(&mut self, delta: i32) {
@@ -478,15 +499,21 @@ impl SettingsState {
         let target_rows = ((targets_snapshot.len() + 1) / 2).max(1) as i32;
         y += target_rows * (row_h + px(4)) + px(8);
 
-        // 2-column settings grid
+        // Symmetrical 8x8 2-column settings grid:
+        // Left: Ping Method + Numeric / Stepper controls (all aligned to 76px)
+        // Right: All ON/OFF Toggles + Wave Style / Speed
         let left_x = pad;
         let right_col_x = pad + col_w + col_gap;
-        let ctrl_w = px(72);
+        let ctrl_w = px(76);
         let lbl_w = col_w - ctrl_w - px(4);
         let item_h = px(21);
         let item_step = px(26);
+        let step_btn_w = px(20);
+        let step_gap = px(2);
+        let step_edit_w = ctrl_w - step_btn_w * 2 - step_gap * 2;
+        let lx_ctrl = left_x + col_w - ctrl_w;
 
-        // Left column: Ping Method + 5 numeric settings
+        // Left column (8 rows)
         let mut ly = y;
         add_ctrl(
             &cls_static,
@@ -503,7 +530,7 @@ impl SettingsState {
             &cls_btn,
             self.draft.method.as_upper(),
             WS_TABSTOP | BS_OWNERDRAW as u32,
-            left_x + col_w - ctrl_w,
+            lx_ctrl,
             ly,
             ctrl_w,
             item_h,
@@ -512,14 +539,59 @@ impl SettingsState {
         );
         ly += item_step;
 
+        // History Count stepper: [-] [3] [+]
+        add_ctrl(
+            &cls_static,
+            "History Count:",
+            SS_LEFT | SS_CENTERIMAGE,
+            left_x,
+            ly,
+            lbl_w,
+            item_h,
+            0,
+            self.font_regular,
+        );
+        add_ctrl(
+            &cls_btn,
+            "-",
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            lx_ctrl,
+            ly,
+            step_btn_w,
+            item_h,
+            ID_HIST_DEC_BTN,
+            self.font_bold,
+        );
+        self.edit_hist = add_ctrl(
+            &cls_edit,
+            &self.draft.hist.clone(),
+            WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
+            lx_ctrl + step_btn_w + step_gap,
+            ly,
+            step_edit_w,
+            item_h,
+            ID_EDIT_HIST,
+            self.font_regular,
+        );
+        add_ctrl(
+            &cls_btn,
+            "+",
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            lx_ctrl + step_btn_w + step_gap + step_edit_w + step_gap,
+            ly,
+            step_btn_w,
+            item_h,
+            ID_HIST_INC_BTN,
+            self.font_bold,
+        );
+        ly += item_step;
+
         let numeric_rows = [
-            ("History Count:", self.draft.hist.clone(), ID_EDIT_HIST),
             ("Loss Window:", self.draft.loss.clone(), ID_EDIT_LOSS),
             ("Avg Window:", self.draft.avg.clone(), ID_EDIT_AVG),
             ("Interval (ms):", self.draft.refresh.clone(), ID_EDIT_REF),
             ("Timeout (ms):", self.draft.timeout.clone(), ID_EDIT_TIMEOUT),
         ];
-
         for (label, val, id) in numeric_rows {
             add_ctrl(
                 &cls_static,
@@ -536,7 +608,7 @@ impl SettingsState {
                 &cls_edit,
                 &val,
                 WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
-                left_x + col_w - ctrl_w,
+                lx_ctrl,
                 ly,
                 ctrl_w,
                 item_h,
@@ -544,7 +616,6 @@ impl SettingsState {
                 self.font_regular,
             );
             match id {
-                ID_EDIT_HIST => self.edit_hist = h,
                 ID_EDIT_LOSS => self.edit_loss = h,
                 ID_EDIT_AVG => self.edit_avg = h,
                 ID_EDIT_REF => self.edit_ref = h,
@@ -554,40 +625,75 @@ impl SettingsState {
             ly += item_step;
         }
 
-        add_ctrl(
-            &cls_static,
-            "Show Units:",
-            SS_LEFT | SS_CENTERIMAGE,
-            left_x,
-            ly,
-            lbl_w,
-            item_h,
-            0,
-            self.font_regular,
-        );
-        add_ctrl(
-            &cls_btn,
-            if self.draft.show_ms { "ON" } else { "OFF" },
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-            left_x + col_w - ctrl_w,
-            ly,
-            ctrl_w,
-            item_h,
-            ID_SHOW_MS_BTN,
-            self.font_bold,
-        );
-        ly += item_step;
+        // Font & Opacity steppers at bottom of Left column
+        let steppers = [
+            ("Font (9-28):", self.draft.font_size.clone(), ID_FONT_DEC_BTN, ID_EDIT_FONT, ID_FONT_INC_BTN),
+            ("Opacity (%):", self.draft.opacity.clone(), ID_OPACITY_DEC_BTN, ID_EDIT_OPACITY, ID_OPACITY_INC_BTN),
+        ];
+        for (label, val, dec_id, edit_id, inc_id) in steppers {
+            add_ctrl(
+                &cls_static,
+                label,
+                SS_LEFT | SS_CENTERIMAGE,
+                left_x,
+                ly,
+                lbl_w,
+                item_h,
+                0,
+                self.font_regular,
+            );
+            add_ctrl(
+                &cls_btn,
+                "-",
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                lx_ctrl,
+                ly,
+                step_btn_w,
+                item_h,
+                dec_id,
+                self.font_bold,
+            );
+            let eh = add_ctrl(
+                &cls_edit,
+                &val,
+                WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
+                lx_ctrl + step_btn_w + step_gap,
+                ly,
+                step_edit_w,
+                item_h,
+                edit_id,
+                self.font_regular,
+            );
+            if edit_id == ID_EDIT_FONT {
+                self.edit_font = eh;
+            } else {
+                self.edit_opacity = eh;
+            }
+            add_ctrl(
+                &cls_btn,
+                "+",
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                lx_ctrl + step_btn_w + step_gap + step_edit_w + step_gap,
+                ly,
+                step_btn_w,
+                item_h,
+                inc_id,
+                self.font_bold,
+            );
+            ly += item_step;
+        }
 
-        // Right column: 5 toggles + Wave Speed
+        // Right column (8 rows): 6 ON/OFF toggles + Wave Style + Wave Speed
         let mut ry = y;
+        let rx_ctrl = right_col_x + col_w - ctrl_w;
         let toggles = [
             ("Always on Top:", self.draft.always_on_top, ID_TOP_BTN),
             ("Save Position:", self.draft.save_position, ID_SAVE_POS_BTN),
             ("Keep in Screen:", self.draft.keep_in_screen, ID_KEEP_IN_SCREEN_BTN),
+            ("Show Units:", self.draft.show_ms, ID_SHOW_MS_BTN),
             ("Autostart:", self.draft.autostart, ID_AUTO_BTN),
             ("Auto Update:", self.draft.check_updates, ID_CHECK_UPD_BTN),
         ];
-
         for (label, on, id) in toggles {
             add_ctrl(
                 &cls_static,
@@ -604,7 +710,7 @@ impl SettingsState {
                 &cls_btn,
                 if on { "ON" } else { "OFF" },
                 WS_TABSTOP | BS_OWNERDRAW as u32,
-                right_col_x + col_w - ctrl_w,
+                rx_ctrl,
                 ry,
                 ctrl_w,
                 item_h,
@@ -629,7 +735,7 @@ impl SettingsState {
             &cls_btn,
             self.draft.wave_style.as_upper(),
             WS_TABSTOP | BS_OWNERDRAW as u32,
-            right_col_x + col_w - ctrl_w,
+            rx_ctrl,
             ry,
             ctrl_w,
             item_h,
@@ -653,115 +759,16 @@ impl SettingsState {
             &cls_btn,
             self.draft.wave_speed.as_upper(),
             WS_TABSTOP | BS_OWNERDRAW as u32,
-            right_col_x + col_w - ctrl_w,
+            rx_ctrl,
             ry,
             ctrl_w,
             item_h,
             ID_SPEED_BTN,
             self.font_bold,
         );
+        ry += item_step;
 
-        y = ly.max(ry + item_step) + px(4);
-
-        // Paired steppers row: Font (left) + Opacity (right)
-        let step_btn_w = px(20);
-        let step_gap = px(2);
-        let step_ctrl_w = px(76);
-        let step_edit_w = step_ctrl_w - step_btn_w * 2 - step_gap * 2;
-        let step_lbl_w = col_w - step_ctrl_w - px(4);
-
-        let lx_ctrl = left_x + col_w - step_ctrl_w;
-        add_ctrl(
-            &cls_static,
-            "Font (9-28):",
-            SS_LEFT | SS_CENTERIMAGE,
-            left_x,
-            y,
-            step_lbl_w,
-            item_h,
-            0,
-            self.font_regular,
-        );
-        add_ctrl(
-            &cls_btn,
-            "-",
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-            lx_ctrl,
-            y,
-            step_btn_w,
-            item_h,
-            ID_FONT_DEC_BTN,
-            self.font_bold,
-        );
-        self.edit_font = add_ctrl(
-            &cls_edit,
-            &self.draft.font_size.clone(),
-            WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
-            lx_ctrl + step_btn_w + step_gap,
-            y,
-            step_edit_w,
-            item_h,
-            ID_EDIT_FONT,
-            self.font_regular,
-        );
-        add_ctrl(
-            &cls_btn,
-            "+",
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-            lx_ctrl + step_btn_w + step_gap + step_edit_w + step_gap,
-            y,
-            step_btn_w,
-            item_h,
-            ID_FONT_INC_BTN,
-            self.font_bold,
-        );
-
-        let rx_ctrl = right_col_x + col_w - step_ctrl_w;
-        add_ctrl(
-            &cls_static,
-            "Opacity (%):",
-            SS_LEFT | SS_CENTERIMAGE,
-            right_col_x,
-            y,
-            step_lbl_w,
-            item_h,
-            0,
-            self.font_regular,
-        );
-        add_ctrl(
-            &cls_btn,
-            "-",
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-            rx_ctrl,
-            y,
-            step_btn_w,
-            item_h,
-            ID_OPACITY_DEC_BTN,
-            self.font_bold,
-        );
-        self.edit_opacity = add_ctrl(
-            &cls_edit,
-            &self.draft.opacity.clone(),
-            WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
-            rx_ctrl + step_btn_w + step_gap,
-            y,
-            step_edit_w,
-            item_h,
-            ID_EDIT_OPACITY,
-            self.font_regular,
-        );
-        add_ctrl(
-            &cls_btn,
-            "+",
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-            rx_ctrl + step_btn_w + step_gap + step_edit_w + step_gap,
-            y,
-            step_btn_w,
-            item_h,
-            ID_OPACITY_INC_BTN,
-            self.font_bold,
-        );
-        y += item_step + px(4);
+        y = ly.max(ry) + px(6);
 
         // Inline Ping Colors row
         let cl_w = px(54);
@@ -1035,10 +1042,10 @@ impl SettingsState {
                 rgb(0x22, 0x22, 0x22),
                 speed_color(self.draft.wave_speed),
             ),
-            ID_FONT_DEC_BTN | ID_OPACITY_DEC_BTN => {
+            ID_HIST_DEC_BTN | ID_FONT_DEC_BTN | ID_OPACITY_DEC_BTN => {
                 ("-".to_string(), rgb(0x24, 0x24, 0x24), rgb(0xff, 0xff, 0xff))
             }
-            ID_FONT_INC_BTN | ID_OPACITY_INC_BTN => {
+            ID_HIST_INC_BTN | ID_FONT_INC_BTN | ID_OPACITY_INC_BTN => {
                 ("+".to_string(), rgb(0x24, 0x24, 0x24), rgb(0xff, 0xff, 0xff))
             }
             ID_DEFAULTS_BTN => (
@@ -1187,7 +1194,7 @@ impl SettingsState {
             let hist = self.draft.hist.trim().parse::<usize>().ok()?.clamp(1, 20);
             let loss = self.draft.loss.trim().parse::<usize>().ok()?.max(1);
             let avg = self.draft.avg.trim().parse::<usize>().ok()?.max(1);
-            let refresh = self.draft.refresh.trim().parse::<u64>().ok()?.max(50);
+            let refresh = self.draft.refresh.trim().parse::<u64>().ok()?.max(10);
             let timeout = self.draft.timeout.trim().parse::<u64>().ok()?.max(100);
             let font_size = self.draft.font_size.trim().parse::<u32>().ok()?.clamp(9, 28);
             let opacity = self.draft.opacity.trim().parse::<u8>().ok()?.clamp(25, 100);
@@ -1357,6 +1364,12 @@ unsafe extern "system" fn settings_wnd_proc(
                         state.draft.wave_speed = state.draft.wave_speed.next();
                         InvalidateRect(lparam as HWND, ptr::null(), 0);
                         state.emit_live_preview();
+                    }
+                    ID_HIST_DEC_BTN => {
+                        state.step_history_count(-1);
+                    }
+                    ID_HIST_INC_BTN => {
+                        state.step_history_count(1);
                     }
                     ID_FONT_DEC_BTN => {
                         state.step_font_size(-1);

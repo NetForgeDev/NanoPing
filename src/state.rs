@@ -9,6 +9,8 @@ use crate::ui::win_util::{lerp_color, rgb, BG_MAIN};
 pub struct HistoryCell {
     pub text: String,
     pub tier: PingTier,
+    pub prev_text: String,
+    pub prev_tier: PingTier,
     pub anim_start: Option<Instant>,
 }
 
@@ -20,15 +22,19 @@ pub struct TargetStats {
     loss_max: usize,
     avg_max: usize,
     history_max: usize,
+    effective_interval_ms: u64,
 }
 
 impl TargetStats {
     pub fn new(target: TargetEntry, cfg: &Config) -> Self {
+        let effective_interval_ms = target.interval_ms.unwrap_or(cfg.refresh_interval_ms);
         let mut history = VecDeque::with_capacity(cfg.history_count);
         for _ in 0..cfg.history_count {
             history.push_back(HistoryCell {
                 text: "...".to_string(),
                 tier: PingTier::Empty,
+                prev_text: "...".to_string(),
+                prev_tier: PingTier::Empty,
                 anim_start: None,
             });
         }
@@ -40,10 +46,43 @@ impl TargetStats {
             loss_max: cfg.loss_window_size,
             avg_max: cfg.avg_window_size,
             history_max: cfg.history_count,
+            effective_interval_ms,
         }
     }
 
-    pub fn push(&mut self, res: PingResult, wave_style: WaveStyle) {
+    /// Computes adaptive `(step_ms, dur_ms)` for this row's wave animation.
+    /// Auto-disables wave below `80ms` interval and scales smoothly to fit within 80% of interval.
+    fn wave_timings(&self, wave_style: WaveStyle, wave_speed: WaveSpeed) -> Option<(u64, u64)> {
+        if !wave_style.is_enabled() || self.effective_interval_ms < 300 {
+            return None;
+        }
+        let (cascade_ms, fade_ms) = wave_speed.timing_ms();
+        let base_step = if wave_style == WaveStyle::Slide {
+            cascade_ms / 2
+        } else {
+            cascade_ms
+        };
+        let base_dur = if wave_style == WaveStyle::Pulse {
+            (fade_ms * 3 / 2).max(1)
+        } else {
+            fade_ms.max(1)
+        };
+
+        let cols = self.history.len().max(1) as u64;
+        let base_total = (cols - 1) * base_step + base_dur;
+        let budget = (self.effective_interval_ms * 80) / 100;
+
+        if base_total > budget && base_total > 0 {
+            let factor = budget as f32 / base_total as f32;
+            let step = ((base_step as f32 * factor).round() as u64).max(1);
+            let dur = ((base_dur as f32 * factor).round() as u64).max(16);
+            Some((step, dur))
+        } else {
+            Some((base_step, base_dur))
+        }
+    }
+
+    pub fn push(&mut self, res: PingResult, wave_style: WaveStyle) -> bool {
         let now = Instant::now();
 
         if self.loss_window.len() == self.loss_max {
@@ -58,22 +97,36 @@ impl TargetStats {
             self.avg_window.push_back(ms);
         }
 
+        let old_slots: Vec<(String, PingTier)> = self
+            .history
+            .iter()
+            .map(|c| (c.text.clone(), c.tier))
+            .collect();
+
         if self.history.len() == self.history_max {
             self.history.pop_back();
         }
         self.history.push_front(HistoryCell {
             text: res.display,
             tier: res.tier,
+            prev_text: "...".to_string(),
+            prev_tier: PingTier::Empty,
             anim_start: None,
         });
 
-        if wave_style.is_enabled() {
-            for cell in &mut self.history {
-                if cell.tier != PingTier::Empty {
-                    cell.anim_start = Some(now);
-                }
+        let allow_wave = wave_style.is_enabled() && self.effective_interval_ms >= 300;
+        let mut animated = false;
+        for (idx, cell) in self.history.iter_mut().enumerate() {
+            if let Some((pt, p_tier)) = old_slots.get(idx) {
+                cell.prev_text = pt.clone();
+                cell.prev_tier = *p_tier;
+            }
+            if allow_wave && cell.tier != PingTier::Empty {
+                cell.anim_start = Some(now);
+                animated = true;
             }
         }
+        animated
     }
 
     pub fn reset(&mut self) {
@@ -82,6 +135,8 @@ impl TargetStats {
         for cell in &mut self.history {
             cell.text = "...".to_string();
             cell.tier = PingTier::Empty;
+            cell.prev_text = "...".to_string();
+            cell.prev_tier = PingTier::Empty;
             cell.anim_start = None;
         }
     }
@@ -141,53 +196,42 @@ impl TargetStats {
         wave_speed: WaveSpeed,
         colors: &PingColors,
         now: Instant,
-    ) -> (u32, f32, f32) {
+    ) -> (&str, u32, f32, f32) {
         let cell = &self.history[idx];
         let target_color = Self::tier_color(cell.tier, colors);
-        if !wave_style.is_enabled() {
-            return (target_color, 0.0, 0.0);
-        }
+        let Some((step_ms, dur_ms)) = self.wave_timings(wave_style, wave_speed) else {
+            return (&cell.text, target_color, 0.0, 0.0);
+        };
         let Some(start) = cell.anim_start else {
-            return (target_color, 0.0, 0.0);
+            return (&cell.text, target_color, 0.0, 0.0);
         };
 
-        let (cascade_ms, fade_ms) = wave_speed.timing_ms();
-        let dur_ms = if wave_style == WaveStyle::Pulse {
-            (fade_ms * 3 / 2).max(1)
-        } else {
-            fade_ms.max(1)
-        };
-        let delay = if wave_style == WaveStyle::Slide {
-            (idx as u64) * (cascade_ms / 2)
-        } else {
-            (idx as u64) * cascade_ms
-        };
+        let delay = (idx as u64) * step_ms;
         let elapsed = now.saturating_duration_since(start).as_millis() as u64;
 
+        // Keep showing the previous value until the wave reaches this column
         if elapsed < delay {
-            return match wave_style {
-                WaveStyle::Pulse => (target_color, 0.0, 0.0),
-                WaveStyle::Fade => (lerp_color(BG_MAIN, target_color, 0.20), 0.0, 0.0),
-                WaveStyle::Slide => {
-                    let col = if idx == 0 {
-                        lerp_color(BG_MAIN, target_color, 0.20)
-                    } else {
-                        target_color
-                    };
-                    (col, 1.0, 0.0)
-                }
-                WaveStyle::Off => (target_color, 0.0, 0.0),
-            };
+            let prev_col = Self::tier_color(cell.prev_tier, colors);
+            return (&cell.prev_text, prev_col, 0.0, 0.0);
         }
 
         if elapsed >= delay + dur_ms {
-            return (target_color, 0.0, 0.0);
+            return (&cell.text, target_color, 0.0, 0.0);
         }
 
         let t = (elapsed - delay) as f32 / dur_ms as f32;
         let ease = 1.0 - (1.0 - t).powi(3);
 
         match wave_style {
+            WaveStyle::Glow => {
+                let peak = match idx {
+                    0 => 0.85,
+                    1 => 0.60,
+                    _ => 0.42,
+                };
+                let bright = lerp_color(target_color, rgb(0xff, 0xff, 0xff), peak);
+                (&cell.text, lerp_color(bright, target_color, ease), 0.0, 0.0)
+            }
             WaveStyle::Pulse => {
                 let env = if t < 0.22 {
                     t / 0.22
@@ -201,11 +245,11 @@ impl TargetStats {
                     _ => (0.62, 0.55),
                 };
                 let text_col = lerp_color(target_color, rgb(0xff, 0xff, 0xff), env * txt_peak);
-                (text_col, 0.0, env * bg_peak)
+                (&cell.text, text_col, 0.0, env * bg_peak)
             }
             WaveStyle::Fade => {
                 let dim = lerp_color(BG_MAIN, target_color, 0.20);
-                (lerp_color(dim, target_color, ease), 0.0, 0.0)
+                (&cell.text, lerp_color(dim, target_color, ease), 0.0, 0.0)
             }
             WaveStyle::Slide => {
                 let col = if idx == 0 {
@@ -214,9 +258,9 @@ impl TargetStats {
                 } else {
                     target_color
                 };
-                (col, 1.0 - ease, 0.0)
+                (&cell.text, col, 1.0 - ease, 0.0)
             }
-            WaveStyle::Off => (target_color, 0.0, 0.0),
+            WaveStyle::Off => (&cell.text, target_color, 0.0, 0.0),
         }
     }
 }
@@ -255,19 +299,14 @@ impl AppStats {
             }
             return false;
         }
-        let (cascade_ms, fade_ms) = wave_speed.timing_ms();
-        let dur_ms = if wave_style == WaveStyle::Pulse {
-            (fade_ms * 3 / 2).max(1)
-        } else {
-            fade_ms.max(1)
-        };
-        let step = if wave_style == WaveStyle::Slide {
-            cascade_ms / 2
-        } else {
-            cascade_ms
-        };
         let mut active = false;
         for row in &mut self.rows {
+            let Some((step, dur_ms)) = row.wave_timings(wave_style, wave_speed) else {
+                for cell in &mut row.history {
+                    cell.anim_start = None;
+                }
+                continue;
+            };
             for (idx, cell) in row.history.iter_mut().enumerate() {
                 if let Some(start) = cell.anim_start {
                     let total = (idx as u64) * step + dur_ms;
