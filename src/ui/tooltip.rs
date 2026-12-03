@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsWindowVisible,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST,
     SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -208,6 +208,17 @@ impl DarkTooltip {
         if !self.hwnd.is_null() {
             ShowWindow(self.hwnd, SW_HIDE);
         }
+    }
+
+    pub unsafe fn update_if_visible(&self, owner: HWND, anchor_client: RECT, text: &str) {
+        if self.hwnd.is_null() || IsWindowVisible(self.hwnd) == 0 {
+            return;
+        }
+        let data_ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *const TooltipData;
+        if data_ptr.is_null() || (*data_ptr).text == text {
+            return;
+        }
+        self.show(owner, anchor_client, text);
     }
 }
 

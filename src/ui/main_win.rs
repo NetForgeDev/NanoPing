@@ -1295,6 +1295,14 @@ unsafe extern "system" fn main_wnd_proc(
                 if any_anim {
                     state.ensure_anim_timer();
                 }
+                if let Some(item @ HoverItem::RowLabel(_)) = state.hovered {
+                    if let Some(rect) = state.item_rect(item) {
+                        let tip = state.tooltip_text(item);
+                        if !tip.is_empty() {
+                            state.tooltip.update_if_visible(hwnd, rect, &tip);
+                        }
+                    }
+                }
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
             0
