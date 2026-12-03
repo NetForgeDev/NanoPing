@@ -654,7 +654,22 @@ impl MainState {
                         TargetKind::Socks5 => "SOCKS5 Proxy",
                         TargetKind::Http => "HTTP Proxy",
                     };
-                    format!("{kind_str} \u{00B7} {}", t.masked_address())
+                    let masked = t.masked_address();
+                    let mut text = format!("{kind_str} \u{00B7} {masked}");
+                    if let Some(row) = self.stats.rows.get(idx) {
+                        if t.kind == TargetKind::Direct {
+                            if let Some(ip) = row.resolved_ip {
+                                let ip_s = ip.to_string();
+                                if !ip_s.eq_ignore_ascii_case(masked) {
+                                    text.push_str(&format!(" ({ip_s})"));
+                                }
+                            }
+                        }
+                        if let Some(ttl) = row.last_ttl {
+                            text.push_str(&format!(" \u{00B7} TTL: {ttl}"));
+                        }
+                    }
+                    text
                 } else {
                     String::new()
                 }
@@ -708,11 +723,8 @@ impl MainState {
         }
         for (idx, r) in self.layout.row_label_rects.iter().enumerate() {
             if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
-                if let Some(t) = self.config.targets.get(idx) {
-                    let lbl = t.display_label();
-                    if lbl != t.masked_address() || lbl.chars().count() > MAX_LABEL_CHARS {
-                        return Some(HoverItem::RowLabel(idx));
-                    }
+                if idx < self.config.targets.len() {
+                    return Some(HoverItem::RowLabel(idx));
                 }
             }
         }

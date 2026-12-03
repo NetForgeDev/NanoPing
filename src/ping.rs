@@ -42,6 +42,8 @@ pub struct PingResult {
     pub tier: PingTier,
     pub is_lost: bool,
     pub latency_ms: Option<u32>,
+    pub resolved_ip: Option<IpAddr>,
+    pub ttl: Option<u8>,
 }
 
 pub struct PingEvent {
@@ -50,13 +52,20 @@ pub struct PingEvent {
     pub result: PingResult,
 }
 
-pub fn format_latency(latency_ms: Option<u32>, timeout_ms: u64) -> PingResult {
+pub fn format_latency(
+    latency_ms: Option<u32>,
+    timeout_ms: u64,
+    resolved_ip: Option<IpAddr>,
+    ttl: Option<u8>,
+) -> PingResult {
     let Some(ms) = latency_ms else {
         return PingResult {
             display: "T/O".to_string(),
             tier: PingTier::Timeout,
             is_lost: true,
             latency_ms: None,
+            resolved_ip,
+            ttl: None,
         };
     };
 
@@ -75,6 +84,8 @@ pub fn format_latency(latency_ms: Option<u32>, timeout_ms: u64) -> PingResult {
             tier: PingTier::Timeout,
             is_lost: true,
             latency_ms: Some(timeout_ms as u32),
+            resolved_ip,
+            ttl,
         };
     }
 
@@ -97,6 +108,8 @@ pub fn format_latency(latency_ms: Option<u32>, timeout_ms: u64) -> PingResult {
         tier,
         is_lost: false,
         latency_ms: Some(ms),
+        resolved_ip,
+        ttl,
     }
 }
 
@@ -137,7 +150,7 @@ fn resolve_ip(target: &str, cache: &mut HashMap<String, IpAddr>) -> Option<IpAdd
 
 /// Native Windows ICMP ping via `IcmpSendEcho` (iphlpapi.dll).
 /// Requires NO Administrator privileges.
-fn ping_icmp_v4(ip: Ipv4Addr, timeout_ms: u64) -> Option<u32> {
+fn ping_icmp_v4(ip: Ipv4Addr, timeout_ms: u64) -> Option<(u32, Option<u8>)> {
     unsafe {
         let handle = IcmpCreateFile();
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
@@ -163,7 +176,12 @@ fn ping_icmp_v4(ip: Ipv4Addr, timeout_ms: u64) -> Option<u32> {
         let result = if count > 0 {
             let reply = &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY);
             if reply.Status == IP_SUCCESS {
-                Some(reply.RoundTripTime)
+                let ttl = if reply.Options.Ttl > 0 {
+                    Some(reply.Options.Ttl)
+                } else {
+                    None
+                };
+                Some((reply.RoundTripTime, ttl))
             } else {
                 None
             }
@@ -228,10 +246,10 @@ fn ping_icmp_v6(ip: Ipv6Addr, timeout_ms: u64) -> Option<u32> {
     }
 }
 
-fn ping_icmp(ip: IpAddr, timeout_ms: u64) -> Option<u32> {
+fn ping_icmp(ip: IpAddr, timeout_ms: u64) -> Option<(u32, Option<u8>)> {
     match ip {
         IpAddr::V4(v4) => ping_icmp_v4(v4, timeout_ms),
-        IpAddr::V6(v6) => ping_icmp_v6(v6, timeout_ms),
+        IpAddr::V6(v6) => ping_icmp_v6(v6, timeout_ms).map(|ms| (ms, None)),
     }
 }
 
@@ -892,33 +910,39 @@ impl PingEngine {
                     let global_method = PingMethod::from_u8(method.load(Ordering::Relaxed));
                     let active_method = target.effective_method(global_method);
 
-                    let latency = match target.kind {
+                    let (latency, resolved_ip, ttl) = match target.kind {
                         TargetKind::Direct => {
                             let host = target.direct_host();
                             match resolve_ip(host, &mut dns_cache) {
                                 Some(ip) => {
-                                    let res = match active_method {
-                                        PingMethod::Icmp => ping_icmp(ip, timeout_ms),
-                                        PingMethod::Tcp => ping_tcp(ip, host, timeout_ms, seq),
-                                        PingMethod::Udp => ping_udp(ip, timeout_ms, seq),
+                                    let (lat, ttl) = match active_method {
+                                        PingMethod::Icmp => match ping_icmp(ip, timeout_ms) {
+                                            Some((ms, t)) => (Some(ms), t),
+                                            None => (None, None),
+                                        },
+                                        PingMethod::Tcp => (ping_tcp(ip, host, timeout_ms, seq), None),
+                                        PingMethod::Udp => (ping_udp(ip, timeout_ms, seq), None),
                                     };
-                                    if res.is_none() {
+                                    if lat.is_none() {
                                         dns_cache.remove(host);
                                     }
-                                    res
+                                    (lat, Some(ip), ttl)
                                 }
-                                None => None,
+                                None => (None, None, None),
                             }
                         }
-                        TargetKind::Socks5 => match active_method {
-                            PingMethod::Udp => ping_socks5_udp(&target, timeout_ms, seq),
-                            _ => ping_socks5_tcp(&target, &probe_host, timeout_ms, seq),
-                        },
-                        TargetKind::Http => ping_http_tcp(&target, &probe_host, timeout_ms, seq),
+                        TargetKind::Socks5 => {
+                            let lat = match active_method {
+                                PingMethod::Udp => ping_socks5_udp(&target, timeout_ms, seq),
+                                _ => ping_socks5_tcp(&target, &probe_host, timeout_ms, seq),
+                            };
+                            (lat, None, None)
+                        }
+                        TargetKind::Http => (ping_http_tcp(&target, &probe_host, timeout_ms, seq), None, None),
                     };
                     seq = seq.wrapping_add(1);
 
-                    let result = format_latency(latency, timeout_ms);
+                    let result = format_latency(latency, timeout_ms, resolved_ip, ttl);
 
                     if running.load(Ordering::Relaxed)
                         && generation.load(Ordering::Relaxed) == gen

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::net::IpAddr;
 use std::time::Instant;
 
 use crate::config::{Config, PingColors, TargetEntry, WaveSpeed, WaveStyle};
@@ -19,6 +20,8 @@ pub struct TargetStats {
     pub loss_window: VecDeque<bool>,
     pub avg_window: VecDeque<u32>,
     pub history: VecDeque<HistoryCell>,
+    pub resolved_ip: Option<IpAddr>,
+    pub last_ttl: Option<u8>,
     loss_max: usize,
     avg_max: usize,
     history_max: usize,
@@ -43,6 +46,8 @@ impl TargetStats {
             loss_window: VecDeque::with_capacity(cfg.loss_window_size),
             avg_window: VecDeque::with_capacity(cfg.avg_window_size),
             history,
+            resolved_ip: None,
+            last_ttl: None,
             loss_max: cfg.loss_window_size,
             avg_max: cfg.avg_window_size,
             history_max: cfg.history_count,
@@ -84,6 +89,10 @@ impl TargetStats {
 
     pub fn push(&mut self, res: PingResult, wave_style: WaveStyle) -> bool {
         let now = Instant::now();
+        if res.resolved_ip.is_some() {
+            self.resolved_ip = res.resolved_ip;
+        }
+        self.last_ttl = res.ttl;
 
         if self.loss_window.len() == self.loss_max {
             self.loss_window.pop_front();
@@ -132,6 +141,8 @@ impl TargetStats {
     pub fn reset(&mut self) {
         self.loss_window.clear();
         self.avg_window.clear();
+        self.resolved_ip = None;
+        self.last_ttl = None;
         for cell in &mut self.history {
             cell.text = "...".to_string();
             cell.tier = PingTier::Empty;

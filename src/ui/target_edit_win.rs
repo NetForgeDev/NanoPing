@@ -14,8 +14,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, LoadCursorW, MessageBoxW, RegisterClassExW, SendMessageW, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, BN_CLICKED, BS_OWNERDRAW, GWLP_USERDATA, IDC_ARROW,
-    MB_ICONERROR, MB_OK, MSG, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CTLCOLORDLG,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, BN_CLICKED, BS_OWNERDRAW, GWLP_USERDATA, IDC_ARROW,
+    MB_ICONERROR, MB_OK, MSG, SWP_NOZORDER, SW_SHOW, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_SETFONT, WNDCLASSEXW,
     WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
     WS_VISIBLE,
@@ -30,6 +30,7 @@ use crate::ui::win_util::{
 const ES_CENTER: u32 = 0x0001;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const SS_LEFT: u32 = 0x0000;
+const SS_CENTER: u32 = 0x0001;
 const SS_CENTERIMAGE: u32 = 0x0200;
 const ODS_SELECTED: u32 = 0x0001;
 const BN_DOUBLECLICKED_CODE: u32 = 5;
@@ -38,6 +39,15 @@ const ID_BTN_KIND: u16 = 401;
 const ID_BTN_METHOD: u16 = 402;
 const ID_BTN_CANCEL: u16 = 403;
 const ID_BTN_APPLY: u16 = 404;
+const ID_BTN_MOVE_UP: u16 = 405;
+const ID_BTN_MOVE_DOWN: u16 = 406;
+
+pub const WM_APP_REORDER_TARGET: u32 = WM_APP + 5;
+
+pub struct TargetEditResult {
+    pub entry: TargetEntry,
+    pub new_index: usize,
+}
 
 struct TargetEditState {
     hwnd: HWND,
@@ -45,7 +55,10 @@ struct TargetEditState {
     scale: f32,
     kind: TargetKind,
     method: Option<PingMethod>,
-    result: Option<TargetEntry>,
+    index: usize,
+    orig_index: usize,
+    total: usize,
+    result: Option<TargetEditResult>,
     closed: bool,
     font_bold: HFONT,
     brush_bg: HBRUSH,
@@ -57,6 +70,9 @@ struct TargetEditState {
     edit_user: HWND,
     edit_pass: HWND,
     btn_method: HWND,
+    lbl_order: HWND,
+    btn_up: HWND,
+    btn_down: HWND,
 }
 
 unsafe fn read_edit(hwnd: HWND) -> String {
@@ -116,6 +132,16 @@ impl TargetEditState {
                 "APPLY".to_string(),
                 rgb(0x00, 0xaa, 0x44),
                 rgb(0xff, 0xff, 0xff),
+            ),
+            ID_BTN_MOVE_UP => (
+                "\u{25B2}".to_string(),
+                rgb(0x22, 0x22, 0x22),
+                if self.index > 0 { rgb(0x00, 0xcc, 0xff) } else { rgb(0x55, 0x55, 0x55) },
+            ),
+            ID_BTN_MOVE_DOWN => (
+                "\u{25BC}".to_string(),
+                rgb(0x22, 0x22, 0x22),
+                if self.index + 1 < self.total { rgb(0x00, 0xcc, 0xff) } else { rgb(0x55, 0x55, 0x55) },
             ),
             _ => (String::new(), rgb(0x22, 0x22, 0x22), rgb(0xff, 0xff, 0xff)),
         };
@@ -220,16 +246,28 @@ impl TargetEditState {
             _ => self.method,
         };
 
-        self.result = Some(TargetEntry {
-            address,
-            kind: self.kind,
-            method,
-            interval_ms,
+        self.result = Some(TargetEditResult {
+            entry: TargetEntry {
+                address,
+                kind: self.kind,
+                method,
+                interval_ms,
+            },
+            new_index: self.index,
         });
         self.close();
     }
 
     unsafe fn close(&mut self) {
+        if self.result.is_none() && self.index != self.orig_index {
+            SendMessageW(
+                self.parent,
+                WM_APP_REORDER_TARGET,
+                self.index,
+                self.orig_index as isize,
+            );
+            self.index = self.orig_index;
+        }
         self.closed = true;
         EnableWindow(self.parent, 1);
         SetFocus(self.parent);
@@ -314,6 +352,40 @@ unsafe extern "system" fn target_edit_wnd_proc(
                     }
                     ID_BTN_CANCEL => state.close(),
                     ID_BTN_APPLY => state.try_apply(),
+                    ID_BTN_MOVE_UP => {
+                        if state.index > 0 {
+                            let old_idx = state.index;
+                            state.index -= 1;
+                            SendMessageW(
+                                state.parent,
+                                WM_APP_REORDER_TARGET,
+                                old_idx,
+                                state.index as isize,
+                            );
+                            let txt = to_wide(&format!("{} / {}", state.index + 1, state.total));
+                            SetWindowTextW(state.lbl_order, txt.as_ptr());
+                            InvalidateRect(state.lbl_order, ptr::null(), 1);
+                            InvalidateRect(state.btn_up, ptr::null(), 0);
+                            InvalidateRect(state.btn_down, ptr::null(), 0);
+                        }
+                    }
+                    ID_BTN_MOVE_DOWN => {
+                        if state.index + 1 < state.total {
+                            let old_idx = state.index;
+                            state.index += 1;
+                            SendMessageW(
+                                state.parent,
+                                WM_APP_REORDER_TARGET,
+                                old_idx,
+                                state.index as isize,
+                            );
+                            let txt = to_wide(&format!("{} / {}", state.index + 1, state.total));
+                            SetWindowTextW(state.lbl_order, txt.as_ptr());
+                            InvalidateRect(state.lbl_order, ptr::null(), 1);
+                            InvalidateRect(state.btn_up, ptr::null(), 0);
+                            InvalidateRect(state.btn_down, ptr::null(), 0);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -327,7 +399,7 @@ unsafe extern "system" fn target_edit_wnd_proc(
     }
 }
 
-pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEntry> {
+pub fn show_target_editor(parent: HWND, entry: &TargetEntry, index: usize, total: usize) -> Option<TargetEditResult> {
     let (alias_opt, raw_addr) = entry.split_alias_and_addr();
     let (auth_opt, host_port) = entry.split_proxy_auth();
     let init_alias = alias_opt.unwrap_or("");
@@ -477,6 +549,38 @@ pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEnt
         let edit_pass = mk(&cls_edit, init_pass, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, pad + half_w + gap, y, half_w, fld_h, 0, font_regular);
         y += fld_h + px(14);
 
+        // Target Order row: Target Order:   [▲]  2 / 4  [▼]
+        let ord_btn_w = px(28);
+        let ord_lbl_w = px(54);
+        let ord_gap = px(4);
+        let ord_ctrl_w = ord_btn_w * 2 + ord_lbl_w + ord_gap * 2;
+        let ord_x = pad + content_w - ord_ctrl_w;
+        mk(&cls_static, "Target Order:", SS_LEFT | SS_CENTERIMAGE, pad, y, content_w - ord_ctrl_w - px(6), fld_h, 0, font_bold);
+        let btn_up = mk(&cls_btn, "", WS_TABSTOP | BS_OWNERDRAW as u32, ord_x, y, ord_btn_w, fld_h, ID_BTN_MOVE_UP, font_bold);
+        let lbl_order = mk(
+            &cls_static,
+            &format!("{} / {}", index + 1, total.max(1)),
+            SS_CENTER | SS_CENTERIMAGE,
+            ord_x + ord_btn_w + ord_gap,
+            y,
+            ord_lbl_w,
+            fld_h,
+            0,
+            font_bold,
+        );
+        let btn_down = mk(
+            &cls_btn,
+            "",
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+            ord_x + ord_btn_w + ord_gap + ord_lbl_w + ord_gap,
+            y,
+            ord_btn_w,
+            fld_h,
+            ID_BTN_MOVE_DOWN,
+            font_bold,
+        );
+        y += fld_h + px(14);
+
         // Bottom buttons
         let b_h = px(26);
         mk(&cls_btn, "CANCEL", WS_TABSTOP | BS_OWNERDRAW as u32, pad, y, half_w, b_h, ID_BTN_CANCEL, font_bold);
@@ -516,6 +620,9 @@ pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEnt
             scale,
             kind: entry.kind,
             method: entry.method,
+            index,
+            orig_index: index,
+            total: total.max(1),
             result: None,
             closed: false,
             font_bold,
@@ -528,6 +635,9 @@ pub fn show_target_editor(parent: HWND, entry: &TargetEntry) -> Option<TargetEnt
             edit_user,
             edit_pass,
             btn_method,
+            lbl_order,
+            btn_up,
+            btn_down,
         });
         state.update_auth_enabled();
 

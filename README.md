@@ -28,7 +28,7 @@ Engineered for minimal resource footprint (**~1.8 MB RAM**, **< 1 MB standalone 
 ## Features
 
 - **Ultra-Low Resource Usage:** Pure native Rust + cached Double-Buffered Win32 GDI & Condvar workers (~2 MB RAM, near-0% idle CPU).
-- **Portable & AppData Storage:** Automatically uses a local `config.ini` beside `NanoPing.exe` (Portable mode, e.g., `.zip` bundle) or `%APPDATA%\NanoPing\config.ini` (clean standalone `.exe`), switchable anytime inside Settings.
+- **AppData & Portable Storage:** Defaults cleanly to `%APPDATA%\NanoPing\config.ini` (`APPDATA` mode) without cluttering your Desktop or Downloads folder; switch to `PORTABLE` mode (storing `config.ini` beside `NanoPing.exe`) with one click in Settings.
 - **3 Ping Methods:**
   - **ICMP:** Uses native Windows `IcmpSendEcho` / `Icmp6SendEcho2` APIs (full **IPv4 & IPv6**) — **no Administrator privileges required**.
   - **TCP:** Measures TCP latency on port `443` (auto-detects local TUN synthetic `<= 3ms` handshakes on public IPs and verifies real TLS RTT).
@@ -37,7 +37,7 @@ Engineered for minimal resource footprint (**~1.8 MB RAM**, **< 1 MB standalone 
   - **SOCKS5 / HTTP TCP:** Real end-to-end TLS handshake RTT (immune to Xray/sing-box optimistic `1ms` replies).
   - **SOCKS5 UDP (`UDP ASSOCIATE`):** Real RFC 5389 STUN pass-through test (immune to local DNS port 53 hijacking — ideal for verifying Discord Voice & gaming UDP).
 - **Per-Target Protocol Overrides:** Click any row's `I`/`T`/`U` badge to lock a custom protocol without resetting other targets; right-click to revert to `AUTO` (or right-click the global method button to reset all).
-- **Smart Compact Display & Target Editor:** Auto-shortens local proxies (`127.0.0.1:2080` → `:2080`), supports custom aliases (`Throne=127.0.0.1:2080`), caps column width with full-address hover tooltips, and provides a dedicated dark **Edit Target** dialog.
+- **Smart Compact Display, Reordering & Info Tooltips:** Auto-shortens local proxies (`127.0.0.1:2080` → `:2080`), supports custom aliases (`Throne=127.0.0.1:2080`), caps column width with hover tooltips showing the full address, resolved domain IP, and live ICMPv4 `TTL`, and includes a dark **Edit Target** dialog with `▲`/`▼` target reordering.
 - **Per-Target Custom Intervals & Compact Unit Toggle:** Configure an optional custom refresh interval (`ms`) per target inside **Edit Target**, and toggle `Show Units` on/off for an even sleeker history strip.
 - **Keep in Screen (Multi-Monitor Edge Snap):** Prevents dragging past outer monitor edges with a subtle `5px` magnetic snap while crossing seamlessly across shared multi-monitor borders.
 - **Real-Time Statistics:** Sliding-window packet loss (`L:0%`), rolling average (`A:42ms`), and live taskbar title updates.
@@ -52,7 +52,9 @@ Engineered for minimal resource footprint (**~1.8 MB RAM**, **< 1 MB standalone 
 
 ## Download
 
-Grab the latest standalone `NanoPing.exe` or portable `.zip` archive from the [Releases](https://github.com/NetForgeDev/NanoPing/releases/latest) page.
+Grab the latest standalone `NanoPing.exe` from the [Releases](https://github.com/NetForgeDev/NanoPing/releases/latest) page.
+
+**System Requirements:** Windows 10 or Windows 11 (64-bit). Zero external runtime dependencies (statically linked CRT — no Python, .NET, WebView2, or VC++ Redistributable required).
 
 > **Windows SmartScreen Notice:** Because `NanoPing.exe` is an unsigned open-source binary, Windows Defender SmartScreen may display *"Windows protected your PC"* on the first launch after downloading from a browser. Click **More info** → **Run anyway** to run it. All release binaries and `SHA256SUMS.txt` checksums are built transparently from source via [GitHub Actions](.github/workflows/release.yml).
 

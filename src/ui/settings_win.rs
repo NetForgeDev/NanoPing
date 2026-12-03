@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::{config_path, is_portable_mode, switch_config_storage, Config, PingColors, PingMethod, TargetEntry, TargetKind, WaveSpeed, WaveStyle};
 use crate::ui::about_win::show_about_dialog;
-use crate::ui::target_edit_win::show_target_editor;
+use crate::ui::target_edit_win::{show_target_editor, WM_APP_REORDER_TARGET};
 use crate::ui::main_win::WM_APP_PREVIEW_CONFIG;
 use crate::ui::win_util::{
     apply_exe_icon, enable_dark_title_bar, get_dpi_scale, get_monitor_work_area, method_color,
@@ -1277,6 +1277,45 @@ unsafe extern "system" fn settings_wnd_proc(
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if msg == WM_APP_REORDER_TARGET {
+        let state = &mut *state_ptr;
+        let from = wparam;
+        let to = lparam as usize;
+        if from < state.draft.targets.len() && to < state.draft.targets.len() && from != to {
+            let item = state.draft.targets.remove(from);
+            state.draft.targets.insert(to, item);
+            state.rebuild_ui(false);
+            state.emit_live_preview();
+        }
+        return 0;
+    }
+    if msg == WM_COMMAND {
+        let id = (wparam & 0xFFFF) as u16;
+        let code = ((wparam >> 16) & 0xFFFF) as u32;
+        if code == BN_CLICKED && id == ID_ABOUT_BTN {
+            show_about_dialog(hwnd);
+            return 0;
+        }
+        if code == BN_CLICKED && id >= ID_TARGET_EDIT_BTN_BASE {
+            let idx = (id - ID_TARGET_EDIT_BTN_BASE) as usize;
+            let (entry_opt, total) = {
+                let s = &mut *state_ptr;
+                s.sync_edits_to_draft();
+                (s.draft.targets.get(idx).cloned(), s.draft.targets.len())
+            };
+            if let Some(entry) = entry_opt {
+                if let Some(res) = show_target_editor(hwnd, &entry, idx, total) {
+                    let s = &mut *state_ptr;
+                    if let Some(slot) = s.draft.targets.get_mut(res.new_index) {
+                        *slot = res.entry;
+                    }
+                    s.rebuild_ui(false);
+                    s.emit_live_preview();
+                }
+            }
+            return 0;
+        }
+    }
     let state = &mut *state_ptr;
 
     match msg {
@@ -1460,19 +1499,6 @@ unsafe extern "system" fn settings_wnd_proc(
                             if t.kind != TargetKind::Http {
                                 t.cycle_method();
                                 InvalidateRect(lparam as HWND, ptr::null(), 0);
-                                state.emit_live_preview();
-                            }
-                        }
-                    }
-                    x if x >= ID_TARGET_EDIT_BTN_BASE => {
-                        let idx = (x - ID_TARGET_EDIT_BTN_BASE) as usize;
-                        state.sync_edits_to_draft();
-                        if let Some(entry) = state.draft.targets.get(idx).cloned() {
-                            if let Some(updated) = show_target_editor(hwnd, &entry) {
-                                if let Some(slot) = state.draft.targets.get_mut(idx) {
-                                    *slot = updated;
-                                }
-                                state.rebuild_ui(false);
                                 state.emit_live_preview();
                             }
                         }
