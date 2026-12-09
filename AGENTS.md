@@ -20,17 +20,18 @@
 - `.cargo/config.toml` — Static CRT linkage (`+crt-static`).
 - `.github/workflows/release.yml` — Triggered on `v*` tags; builds `NanoPing.exe` + `SHA256SUMS.txt` and publishes a GitHub Release (no `.zip` bundle).
 - `build.rs` — Embeds `assets/latency.ico`, version from `Cargo.toml`, `CompanyName = NetForgeDev`, `FileDescription = NanoPing`, and `LegalCopyright`.
+- `assets/icon.svg` & `assets/latency.ico` — Original NanoPing vector logo and multi-resolution Windows icon.
 - `src/main.rs` — Entry point (`windows_subsystem = "windows"` in release), startup `.old` updater cleanup, process DPI/AppUserModelID init.
 - `src/config.rs` — INI parser/writer, `TargetKind` (`Direct`/`Socks5`/`Http`), `TargetEntry` (`Alias=`, `user:pass@`, `|method`, `|interval_ms`), `WaveStyle`, `WaveSpeed`, `PingColors`, Windows `Run` registry autostart, and dual `APPDATA` / `PORTABLE` storage migration.
 - `src/ping.rs` — Multi-threaded ping engine (`std::thread` + `Condvar` sleep), dual-stack IPv4/IPv6 ICMP/TCP/UDP, TUN anti-fake-1ms logic, SOCKS5 (`CONNECT` + `UDP ASSOCIATE` STUN), HTTP `CONNECT` + Basic auth, and per-target atomic cycle/kind/method state.
 - `src/state.rs` — Sliding windows (`VecDeque`) for packet loss, rolling average, history, resolved IP, live ICMPv4 TTL, and adaptive domino-cascading wave animation math.
 - `src/updater.rs` — Native `WinHTTP` GitHub Releases checker and atomic self-updater (`.new` -> rename running `.exe` to `.old` -> move `.new` -> spawn new `.exe` -> exit; new instance deletes `.old` on startup).
 - `src/ui/win_util.rs` — Colors, UTF-16 helpers, DWM dark title bar & Win11 rounded borderless frame, dynamic `WS_EX_LAYERED` opacity, multi-monitor safe positioning, and seam-aware `WM_MOVING` edge snapping.
-- `src/ui/main_win.rs` — Borderless main HUD, cached double-buffered GDI rendering, clickable header & per-row `IP/S5/HT` + `I/T/U` controls, live preview receiver, silent startup update check (`UPD` badge), and full-window drag.
+- `src/ui/main_win.rs` — Borderless main HUD, cached double-buffered GDI rendering, clickable header & per-row `IP/S5/HT` + `I/T/U` controls, live preview receiver, silent startup update check (`UPD` badge), live open-tooltip refresh, and full-window drag.
 - `src/ui/settings_win.rs` — Symmetrical 8×8 dark Settings modal with 2-column target list, live preview (reverts on cancel), color picker swatches, `PORTABLE`/`APPDATA` switcher, and `WM_SETREDRAW` zero-flicker rebuilds.
 - `src/ui/target_edit_win.rs` — Dark **Edit Target** modal (`…` button) for Alias, Host/Port, Type, Method, Proxy Auth, custom `Interval ms`, and live `▲`/`▼` reordering (`WM_APP_REORDER_TARGET`, reverts on cancel).
 - `src/ui/about_win.rs` — Dark **About** modal with version, license, GitHub link, and manual update check/install.
-- `src/ui/tooltip.rs` — Custom `WS_POPUP` dark floating tooltip (`450ms` delay, `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, monitor-clamped).
+- `src/ui/tooltip.rs` — Custom `WS_POPUP` dark floating tooltip (`450ms` delay, `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, monitor-clamped, with live `update_if_visible` refresh on `TTL`/IP changes).
 
 ## 4. Networking & Protocol Rules
 - **ICMP / ICMPv6 (No Admin Required):** Uses native `IcmpCreateFile`/`IcmpSendEcho` (IPv4, extracts `reply.Options.Ttl`) and `Icmp6CreateFile`/`Icmp6SendEcho2` (IPv6).
