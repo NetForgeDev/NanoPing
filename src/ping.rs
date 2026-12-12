@@ -635,38 +635,80 @@ fn ping_socks5_tcp(entry: &TargetEntry, probe_host: &str, timeout_ms: u64, seq: 
     tls_probe_rtt(&mut stream, probe_host, seq, deadline)
 }
 
+struct Socks5UdpSession {
+    ctrl: TcpStream,
+    udp: UdpSocket,
+    relay_addr: SocketAddr,
+}
+
+impl Socks5UdpSession {
+    fn is_alive(&mut self) -> bool {
+        let mut b = [0u8; 1];
+        matches!(self.ctrl.read(&mut b), Err(e) if e.kind() == ErrorKind::WouldBlock)
+    }
+
+    fn connect(entry: &TargetEntry, deadline: Instant) -> Option<Self> {
+        let (auth, host_port) = entry.split_proxy_auth();
+        let proxy_addr = parse_proxy_addr(host_port, 1080)?;
+
+        let mut ctrl = socks5_handshake(proxy_addr, auth, deadline)?;
+        let _ = ctrl.set_write_timeout(remaining_timeout(deadline));
+        let _ = ctrl.set_read_timeout(remaining_timeout(deadline));
+        ctrl.write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .ok()?;
+
+        let (bnd_ip, bnd_port) = socks5_read_bound_addr(&mut ctrl)?;
+        if bnd_port == 0 {
+            return None;
+        }
+        let relay_ip = if bnd_ip.is_unspecified() {
+            proxy_addr.ip()
+        } else {
+            bnd_ip
+        };
+        let relay_addr = SocketAddr::new(relay_ip, bnd_port);
+
+        let bind_addr = if relay_addr.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
+        let udp = UdpSocket::bind(bind_addr).ok()?;
+        let _ = ctrl.set_nonblocking(true);
+
+        Some(Self {
+            ctrl,
+            udp,
+            relay_addr,
+        })
+    }
+}
+
 /// Real end-to-end SOCKS5 UDP pass-through test using RFC 5389 STUN Binding Requests
-/// (immune to sing-box/Xray local DNS port 53 hijacking and QUIC port 443 blocking).
-fn ping_socks5_udp(entry: &TargetEntry, timeout_ms: u64, seq: u64) -> Option<u32> {
-    let (auth, host_port) = entry.split_proxy_auth();
-    let proxy_addr = parse_proxy_addr(host_port, 1080)?;
+/// over a reusable RFC 1928 `UDP ASSOCIATE` session (auto-reconnects on error/timeout).
+fn ping_socks5_udp(
+    entry: &TargetEntry,
+    session: &mut Option<Socks5UdpSession>,
+    timeout_ms: u64,
+    seq: u64,
+) -> Option<u32> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 
-    // Keep `_ctrl` alive until the UDP exchange completes (RFC 1928 §7)
-    let mut _ctrl = socks5_handshake(proxy_addr, auth, deadline)?;
-    let _ = _ctrl.set_write_timeout(remaining_timeout(deadline));
-    let _ = _ctrl.set_read_timeout(remaining_timeout(deadline));
-    _ctrl
-        .write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-        .ok()?;
-
-    let (bnd_ip, bnd_port) = socks5_read_bound_addr(&mut _ctrl)?;
-    if bnd_port == 0 {
-        return None;
+    if let Some(s) = session.as_mut() {
+        if !s.is_alive() {
+            *session = None;
+        }
     }
-    let relay_ip = if bnd_ip.is_unspecified() {
-        proxy_addr.ip()
-    } else {
-        bnd_ip
-    };
-    let relay_addr = SocketAddr::new(relay_ip, bnd_port);
+    if session.is_none() {
+        *session = Socks5UdpSession::connect(entry, deadline);
+    }
+    let s = session.as_mut()?;
 
-    let bind_addr = if relay_addr.is_ipv6() {
-        "[::]:0"
-    } else {
-        "0.0.0.0:0"
-    };
-    let udp = UdpSocket::bind(bind_addr).ok()?;
+    // Drain any stale delayed UDP packets before timing this probe
+    let _ = s.udp.set_nonblocking(true);
+    let mut buf = [0u8; 1500];
+    while s.udp.recv_from(&mut buf).is_ok() {}
+    let _ = s.udp.set_nonblocking(false);
 
     // Build RFC 5389 STUN Binding Request with a unique 12-byte Transaction ID
     let mut tx_id = [0u8; 12];
@@ -683,14 +725,23 @@ fn ping_socks5_udp(entry: &TargetEntry, timeout_ms: u64, seq: u64) -> Option<u32
     let pkt_gg = build_socks5_udp_domain("stun.l.google.com", 19302, &stun_req);
 
     let start = Instant::now();
-    let _ = udp.send_to(&pkt_cf, relay_addr);
-    let _ = udp.send_to(&pkt_gg, relay_addr);
+    let r1 = s.udp.send_to(&pkt_cf, s.relay_addr);
+    let r2 = s.udp.send_to(&pkt_gg, s.relay_addr);
+    if r1.is_err() && r2.is_err() {
+        *session = None;
+        return None;
+    }
 
-    let mut buf = [0u8; 1500];
     loop {
-        let rem = remaining_timeout(deadline)?;
-        let _ = udp.set_read_timeout(Some(rem));
-        let (n, _) = udp.recv_from(&mut buf).ok()?;
+        let Some(rem) = remaining_timeout(deadline) else {
+            *session = None;
+            return None;
+        };
+        let _ = s.udp.set_read_timeout(Some(rem));
+        let Ok((n, _)) = s.udp.recv_from(&mut buf) else {
+            *session = None;
+            return None;
+        };
         if n < 10 || buf[0] != 0x00 || buf[1] != 0x00 {
             continue;
         }
@@ -900,6 +951,7 @@ impl PingEngine {
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(120));
                 let mut dns_cache: HashMap<String, IpAddr> = HashMap::new();
+                let mut udp_session: Option<Socks5UdpSession> = None;
                 let mut seq: u64 = (idx as u64).wrapping_mul(1000) + 1;
 
                 while running.load(Ordering::Relaxed) && generation.load(Ordering::Relaxed) == gen {
@@ -909,6 +961,9 @@ impl PingEngine {
                     target.kind = decode_kind(my_kind.load(Ordering::Relaxed));
                     let global_method = PingMethod::from_u8(method.load(Ordering::Relaxed));
                     let active_method = target.effective_method(global_method);
+                    if target.kind != TargetKind::Socks5 || active_method != PingMethod::Udp {
+                        udp_session = None;
+                    }
 
                     let (latency, resolved_ip, ttl) = match target.kind {
                         TargetKind::Direct => {
@@ -933,7 +988,7 @@ impl PingEngine {
                         }
                         TargetKind::Socks5 => {
                             let lat = match active_method {
-                                PingMethod::Udp => ping_socks5_udp(&target, timeout_ms, seq),
+                                PingMethod::Udp => ping_socks5_udp(&target, &mut udp_session, timeout_ms, seq),
                                 _ => ping_socks5_tcp(&target, &probe_host, timeout_ms, seq),
                             };
                             (lat, None, None)

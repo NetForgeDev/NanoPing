@@ -39,7 +39,7 @@
 - **Direct UDP & Anti-Fake TUN:** Sends parallel DNS (`53`), QUIC RFC 9000 (`443`), STUN (`3478`), and closed-port (`33434` + `SIO_UDP_CONNRESET`) probes; ignores `<= 3ms` port-53 replies on public IPs (local TUN DNS hijack).
 - **SOCKS5 Proxy (`S5`):** Supports optional RFC 1929 `user:pass` auth.
   - TCP: `CONNECT` (IPv4 `0x01`, IPv6 `0x04`, Domain `0x03`) + real TLS `ClientHello` RTT (immune to Xray/sing-box optimistic `1ms` replies).
-  - UDP: `UDP ASSOCIATE` + RFC 5389 STUN Binding Requests to `stun.cloudflare.com:3478` and `stun.l.google.com:19302` verifying Magic Cookie + 12-byte Transaction ID (immune to port-53 DNS hijack & port-443 QUIC blocks; accurately tests Discord Voice / gaming UDP).
+  - UDP: persistent `UDP ASSOCIATE` session (`Socks5UdpSession`, auto-reconnect on error/disconnect) + RFC 5389 STUN Binding Requests to `stun.cloudflare.com:3478` and `stun.l.google.com:19302` verifying Magic Cookie + 12-byte Transaction ID (immune to port-53 DNS hijack & port-443 QUIC blocks; accurately tests Discord Voice / gaming UDP).
 - **HTTP Proxy (`HT`):** `CONNECT host:443 HTTP/1.1` (+ optional `Proxy-Authorization: Basic` pure-Rust Base64) + real TLS `ClientHello` RTT. Locked to TCP only.
 - **Worker Threads:** Use `Condvar::wait_timeout` (never periodic polling sleeps). Per-target `AtomicU64` cycle + `AtomicU8` method/kind allow changing one row without restarting threads or resetting other rows. Minimum interval is `10ms`.
 
